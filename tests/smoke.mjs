@@ -580,3 +580,9 @@ assert.ok(adjacent.label() && !peer.label());
 assert.doesNotMatch(ambiguous.logs.join(' '),/privateChat|otherRoom|900719925474099/);
 assert.equal(jobs.length,0);
 console.log('PASS: missing session, unique visible ID, ambiguous chats, no inferred local writes');
+
+const probe = setup({diagnostics:true});
+assert.equal(probe.invoke(revoke, null, [obj({description:'<RevokeProbe: 0x1> secretValue', session:'secretChat'})]).result, true);
+assert.match(probe.logs.join(' '), /参数结构 .*"class":"RevokeProbe".*"fields":\["session"\]/);
+assert.doesNotMatch(probe.logs.join(' '), /secret/);
+console.log('PASS: unreadable recall argument shape without values');

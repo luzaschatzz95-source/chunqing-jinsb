@@ -736,9 +736,28 @@
       later(0.12, function () { deliver(context, false); });
     } catch (_) { info("撤回提示 排队异常，继续保留原消息"); }
   }
+  // 读不出撤回内容时只记录参数结构：类型、类名、可用字段名。不记录任何字段值。
+  var probes = 0;
+  var probeFields = ["m_nsContent", "m_nsFromUsr", "m_nsToUsr", "m_nsRealChatUsr", "m_uiMessageType", "m_uiMesLocalID",
+    "m_uiCreateTime", "msgContent", "content", "revokemsg", "session", "newmsgid", "newMsgId", "msgWrap", "m_msgWrap",
+    "messageWrap", "chatName", "svrId", "msgId"].concat(serverFields);
+  function shape(value) {
+    if (value == null) return { type: "空" };
+    if (typeof value === "string")
+      return { type: "string", length: value.length, revoke: /<revokemsg\b/i.test(value) };
+    if (typeof value !== "object") return { type: typeof value };
+    var name = /^<([A-Za-z_][A-Za-z0-9_.]{0,80})[:>]/.exec(textValue(get(value, "description")));
+    return { type: "object", class: name ? name[1] : "",
+      keys: Object.keys(value).filter(function (k) { return k !== "call" && /^[A-Za-z_]{1,32}$/.test(k); }).slice(0, 20),
+      fields: probeFields.filter(function (k) { return supports(value, k); }) };
+  }
   function protect(self, orig, wrap, chat, origin) {
     var xml = xmlOf(wrap);
     if (ownRecall(xml)) return orig();
+    if (!xml && cfg.diagnostics && probes < 6) {
+      probes++;
+      try { info("撤回提示 参数结构 " + JSON.stringify([wrap, chat, origin].map(shape))); } catch (_) {}
+    }
     blocked(xml, wrap, chat, origin);
     return true;
   }
@@ -866,7 +885,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.8 / 微信 8.0.81");
+  info("2.8.0-jinsb.9 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

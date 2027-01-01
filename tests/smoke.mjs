@@ -148,3 +148,69 @@ assert.equal(e.invoke(discard,false,[wrap(1,'ad')]).result,true);
 e.change({'ads.list':false});
 assert.equal(e.invoke(discard,false,[wrap(1,'ad')]).result,false);
 console.log('PASS: package, recall, typing, limits, camera, ads, preference changes, timers, privacy and failures');
+
+// Synthetic local notice writer. No outbound send method is available in this mock.
+const add4 = 'AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:';
+const add2 = 'AddLocalMsg:MsgWrap:';
+const payload = (chat, id) => '<sysmsg><revokemsg><session><![CDATA['+chat+']]></session>' +
+  '<newmsgid>'+id+'</newmsgid><replacemsg><![CDATA[测试用户撤回了一条消息]]></replacemsg></revokemsg></sysmsg>';
+const id1 = '9007199254740992', id2 = '9007199254740993';
+const msg = payload('privateChat',id1);
+const tipClasses = {
+  CMessageWrap:obj({alloc:()=>obj({'initWithMsgType:':type=>{
+    const fields = {type};
+    const setters = {};
+    for (const k of ['FromUsr','ToUsr','Status','Content','CreateTime']) {
+      const prefix = k === 'Status' || k === 'CreateTime' ? 'ui' : 'ns';
+      setters['setM_'+prefix+k+':'] = v => { fields[k] = v; };
+    }
+    return {fields, ...obj(setters)};
+  }})}),
+  MMContext:obj({currentUserName:'account'})
+};
+const tips = [], manager = obj({[add4]:(...args)=>tips.push(args)});
+const notify = setup({}, {classes:tipClasses});
+assert.equal(notify.invoke(asyncMsg,null,['privateChat',wrap(1,'hello')],manager).calls,1);
+assert.equal(tips.length,0);
+assert.equal(notify.invoke(revoke,null,[wrap(10002,msg)]).calls,0);
+assert.equal(tips.length,1);
+const [chat,tip,fix,alert] = tips[0];
+assert.equal(chat,'privateChat');
+assert.equal(tip.fields.type,10000);
+assert.equal(tip.fields.FromUsr,'privateChat');
+assert.equal(tip.fields.ToUsr,'account');
+assert.equal(tip.fields.Status,4);
+assert.equal(tip.fields.Content,'已拦截一条撤回，原消息已保留');
+assert.ok(tip.fields.CreateTime > 0);
+assert.equal(fix,false);
+assert.equal(alert,false);
+notify.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],manager);
+notify.invoke('MessageRevokeMgr addRevokeWrap:toChat:originMsgWrap:',null,[msg,'privateChat']);
+assert.equal(tips.length,1);
+notify.invoke(revoke,null,[payload('privateChat',id2)]);
+notify.invoke(revoke,null,[payload('groupA@chatroom',id1)]);
+assert.equal(tips.length,3);
+assert.equal(tips[2][0],'groupA@chatroom');
+assert.equal(notify.invoke(revoke,null,[payload('other', '56').replace('测试用户','你')]).calls,1);
+assert.equal(notify.invoke(revoke,null,[xml]).calls,0);
+assert.equal(tips.length,3);
+notify.change({revokeNotice:false});
+assert.equal(notify.invoke(asyncMsg,null,['privateChat',wrap(10002,payload('privateChat','99'))],manager).calls,0);
+assert.equal(tips.length,3);
+notify.change({revokeNotice:true,antiRevoke:false});
+assert.equal(notify.invoke(revoke,null,[msg]).calls,1);
+assert.equal(tips.length,3);
+assert.doesNotMatch(notify.logs.join(' '), /privateChat|groupA@chatroom|测试用户|account|900719925474099/);
+const alt = setup({}, {classes:{...tipClasses, MMServiceCenter: obj({
+  defaultCenter:obj({'getService:':()=>obj({[add2]:(...args)=>tips.push(args)})})
+})}});
+alt.invoke(revoke,null,[msg]);
+assert.equal(tips.length,4);
+assert.equal(tips[3].length,2);
+const fault = setup({}, {classes:tipClasses});
+const broken = obj({[add4]:()=>{throw Error('privateChat');}});
+assert.equal(fault.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],broken).calls,0);
+assert.doesNotMatch(fault.logs.join(' '),/privateChat/);
+assert.equal(fault.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],manager).calls,0);
+assert.equal(tips.length,5);
+console.log('PASS: local recall notices, preferences, duplicate callbacks, 64-bit IDs, groups, fallback and failures');

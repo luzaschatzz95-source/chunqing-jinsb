@@ -5,7 +5,7 @@
 
   var cfg = {}, entries = [], seen = {}, counts = {};
   var stopRetry = null, stopReport = null, active = true;
-  var keys = ["antiRevoke", "hideTypingState", "multiSelectLimit", "forwardLimit",
+  var keys = ["antiRevoke", "revokeNotice", "hideTypingState", "multiSelectLimit", "forwardLimit",
     "scanRearCameraEnabled", "adBlockEnabled", "ads.timeline", "ads.mini",
     "ads.list", "ads.article", "diagnostics"];
 
@@ -18,6 +18,7 @@
     once("hit:" + key, "首次触发 " + key);
   }
   function enabled(key) {
+    if (key === "revokeNotice" && !cfg.antiRevoke) return false;
     return active && cfg[key] && (key.indexOf("ads.") !== 0 || cfg.adBlockEnabled);
   }
   function readPrefs() {
@@ -95,6 +96,7 @@
   }
   function sync() {
     readPrefs();
+    if (!cfg.antiRevoke || !cfg.revokeNotice) { messageManager = null; recentTips = []; }
     info("已启用 " + keys.filter(enabled).join(","));
     update(false);
     if (cfg.diagnostics && !stopReport) {
@@ -104,7 +106,7 @@
     } else if (!cfg.diagnostics && stopReport) { stopReport(); stopReport = null; }
   }
 
-  // 撤回指令。不要把一般系统通知当成撤回，不读取或保存会话标识。
+  // 撤回指令。不要把一般系统通知当成撤回。
   function xmlOf(wrap) {
     var text = typeof wrap === "string" ? wrap : get(wrap, "m_nsContent");
     return typeof text === "string" ? text : "";
@@ -112,9 +114,97 @@
   function ownRecall(xml) {
     return /<replacemsg[^>]*>\s*(?:<!\[CDATA\[\s*)?(?:你|妳|You)\s*(?:撤回了|已撤回|已收回|recalled a message)/i.test(xml);
   }
-  function protect(self, orig, wrap) {
-    if (ownRecall(xmlOf(wrap))) return orig();
+  // 灰字仅通过微信本地消息接口写入。提示失败不能改变防撤回的返回值。
+  var messageManager = null, recentTips = [], insertingTip = false;
+  var local4 = "AddLocalMsg:MsgWrap:fixTime:NewMsgArriveNotify:";
+  var local2 = "AddLocalMsg:MsgWrap:";
+
+  function sessionId(value) {
+    return typeof value === "string" && /^[A-Za-z0-9_.@-]{1,256}$/.test(value) ? value : "";
+  }
+  function field(xml, tag) {
+    var match = new RegExp("<" + tag + ">\\s*(?:<!\\[CDATA\\[([^\\]]{1,256})\\]\\]>|([^<>]{1,256}))\\s*</" + tag + ">", "i").exec(xml);
+    return match ? (match[1] || match[2]).trim() : "";
+  }
+  function localWriter() {
+    function writer(m) {
+      if (supports(m, local4)) return { manager: m, method: local4 };
+      if (supports(m, local2)) return { manager: m, method: local2 };
+      return null;
+    }
+    var result = writer(messageManager);
+    if (result) return result;
+    // 注入后还没有经过 AsyncOnAddMsg 时，尝试使用当前微信会话的服务。
+    var kind = cls("CMessageMgr");
+    if (!kind) return null;
+    var sources = [["MMContext", "currentContext"], ["MMServiceCenter", "defaultCenter"]];
+    for (var i = 0; i < sources.length; i++) {
+      try {
+        var source = get(cls(sources[i][0]), sources[i][1]);
+        if (!supports(source, "getService:")) continue;
+        result = writer(source.call("getService:", kind));
+        if (result) return result;
+      } catch (_) {}
+    }
+    return null;
+  }
+  function insertTip(session, recipient) {
+    var writer = localWriter();
+    if (!writer) return "消息管理器不可用";
+    var allocated = get(cls("CMessageWrap"), "alloc");
+    if (!supports(allocated, "initWithMsgType:")) return "无法创建提示";
+    var tip = allocated.call("initWithMsgType:", 10000);
+    var fields = [
+      ["setM_nsFromUsr:", session],
+      ["setM_uiStatus:", 4],
+      ["setM_nsContent:", "已拦截一条撤回，原消息已保留"],
+      ["setM_uiCreateTime:", Math.floor(Date.now() / 1000)]
+    ];
+    if (recipient && recipient !== session) fields.push(["setM_nsToUsr:", recipient]);
+    for (var i = 0; i < fields.length; i++) {
+      var pair = fields[i];
+      if (!supports(tip, pair[0])) return "系统消息字段不可用";
+      tip.call(pair[0], pair[1]);
+    }
+    var result = writer.method === local4
+      ? writer.manager.call(local4, session, tip, false, false)
+      : writer.manager.call(local2, session, tip);
+    return result === false ? "微信拒绝写入" : "";
+  }
+  function blocked(xml, wrap, chat) {
     tick("防撤回已拦截");
+    if (!cfg.revokeNotice || insertingTip) return;
+    try {
+      // 不在昵称或撤回文案中查找标签。会话不明确时不向当前可见聊天写提示。
+      var header = xml.split(/<replacemsg\b/i, 1)[0];
+      var session = sessionId(chat) || sessionId(field(header, "session")) || sessionId(get(wrap, "m_nsFromUsr"));
+      if (!session) { once("noChat", "撤回提示跳过：未识别会话"); return; }
+      // 服务器 ID 保留为字符串，以免 64 位整数在 JS 中丢失精度。
+      var id = field(header, "newmsgid") || field(header, "msgid");
+      var exact = /^[1-9]\d{0,19}$/.test(id);
+      var key = session + "/" + (exact ? id : "?");
+      var now = Date.now();
+      recentTips = recentTips.filter(function (t) { return t.until > now; });
+      if (recentTips.some(function (t) { return t.key === key; })) return;
+
+      var recipient = sessionId(get(wrap, "m_nsToUsr"));
+      if (!recipient || recipient === session) recipient = sessionId(get(cls("MMContext"), "currentUserName"));
+      insertingTip = true;
+      var error = insertTip(session, recipient);
+      if (error) { once("tip:" + error, "撤回提示跳过：" + error); return; }
+      recentTips.push({ key: key, until: now + (exact ? 60000 : 1000) });
+      if (recentTips.length > 64) recentTips.shift();
+      tick("已请求本地灰字提示");
+    } catch (_) {
+      once("tipError", "撤回提示写入异常，继续保留原消息");
+    } finally {
+      insertingTip = false;
+    }
+  }
+  function protect(self, orig, wrap, chat) {
+    var xml = xmlOf(wrap);
+    if (ownRecall(xml)) return orig();
+    blocked(xml, wrap, chat);
     // 8.0.81 onRevokeMsg: 为 void；兼容 BOOL 形式的入口。
     return true;
   }
@@ -125,10 +215,11 @@
     register("antiRevoke", "MessageRevokeMgr", sel, protect);
   });
   register("antiRevoke", "CMessageMgr", "AsyncOnAddMsg:MsgWrap:", function (self, orig, session, wrap) {
+    if (cfg.revokeNotice && !insertingTip) messageManager = self;
     if (Number(get(wrap, "m_uiMessageType")) !== 10002) return orig();
     var xml = xmlOf(wrap);
     if (!/<revokemsg(?:\s|>)/i.test(xml) || ownRecall(xml)) return orig();
-    tick("防撤回已拦截");
+    blocked(xml, wrap, session);
   });
 
   register("hideTypingState", "TypingController", "sendChatStatusInternal:", function (self, orig, status) {
@@ -237,11 +328,12 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.2 / 微信 8.0.81");
+  info("2.8.0-jinsb.3 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;
     if (active) sync();
+    else { messageManager = null; recentTips = []; }
   });
   sync();
 })();

@@ -795,8 +795,22 @@
     var keys = Object.keys(value).filter(function (k) {
       return k !== "call" && /^[A-Za-z0-9_.-]{1,40}$/.test(k);
     }).slice(0, 20);
-    var out = { type: "object", proxy: isProxy, "class": clsName, keys: keys,
+    var out = { type: "object", proxy: isProxy, "class": clsName,
+      responds: isProxy ? supports(value, "respondsToSelector:") : false,
+      keys: keys,
       fields: isProxy ? probeFields.filter(function (k) { return supports(value, k); }) : [] };
+    if (isProxy && !out.fields.length) {
+      var direct = [];
+      ["description", "m_nsContent", "msgContent", "content", "revokemsg", "session", "newmsgid", "originMsgWrap", "msgWrap"].forEach(function (k) {
+        try {
+          var v = value.call(k);
+          if (v !== undefined) direct.push(k);
+        } catch (e) {
+          if (k === "m_nsContent") out.err = String(e).slice(0, 80);
+        }
+      });
+      if (direct.length) out.direct = direct;
+    }
     if (desc) out.desc = { len: desc.length, head: desc.slice(0, 1), revoke: /<revokemsg\b/i.test(desc) };
     return out;
   }
@@ -952,7 +966,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.11 / 微信 8.0.81");
+  info("2.8.0-jinsb.12 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

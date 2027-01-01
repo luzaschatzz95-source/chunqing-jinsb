@@ -1,6 +1,6 @@
 # 纯情の助手 · jinsb 移植版
 
-当前软件源版本为 **2.8.0-jinsb.9**，目标是微信 `com.tencent.xin`。针对微信 8.0.81 和 jinsb 2.6.0 的常驻模式调整。新版通过了模拟测试，仍待真机验证。只移植下表中的功能，微信设置里没有原版插件页面。
+当前软件源版本为 **2.8.0-jinsb.11**，目标是微信 `com.tencent.xin`。针对微信 8.0.81 和 jinsb 2.6.0 的常驻模式调整。新版通过了模拟测试，仍待真机验证。只移植下表中的功能，微信设置里没有原版插件页面。
 
 ## 安装和更新
 
@@ -10,10 +10,10 @@
 https://raw.githubusercontent.com/luzaschatzz95-source/chunqing-jinsb/main/repo.json
 ```
 
-1. 确认已安装版本为 `2.8.0-jinsb.9`。旧版的开关会保留。第一次排查时建议先关闭去广告，测试完聊天功能再逐项开启。
+1. 确认已安装版本为 `2.8.0-jinsb.11`。旧版的开关会保留。第一次排查时建议先关闭去广告，测试完聊天功能再逐项开启。
 2. 保存未发出的内容，结束旧的微信进程。若 jinsb 仍提示旧版本运行中，重启 jinsb。
 3. 在 jinsb 的 Log 页完成 Inject，进入 Apps → 微信。点插件名称调整设置，打开插件开关后对微信点 Inject。保留 jinsb 在后台。
-4. 在日志中确认出现 `[chunqing] 2.8.0-jinsb.9`。微信进程退出后需要重新注入。排查时请暂时关闭功能重叠的微信插件。
+4. 在日志中确认出现 `[chunqing] 2.8.0-jinsb.11`。微信进程退出后需要重新注入。排查时请暂时关闭功能重叠的微信插件。
 
 ## 验证功能
 
@@ -32,6 +32,14 @@ https://raw.githubusercontent.com/luzaschatzz95-source/chunqing-jinsb/main/repo.
 - `pending` 表示等待类加载，`failed` 表示未能注册，`idle` 表示尚未尝试。部分备用入口可能不存在。已注册的普通回调在功能关闭时会直接放行。
 - “首次触发”说明微信调用过该入口。开启诊断后，每 30 秒输出普通回调的累计次数。固定返回方法不经过 JS，不计入触发次数。插件诊断不输出消息正文、联系人或会话标识。
 - [jinsb 2.2.2 的线程限制](https://github.com/34306/jinsb/blob/2.2.2/source_template/README.md#L41-L56) 仍然存在。普通回调只能处理主线程调用。日志出现 `opened the gate` 代表框架曾临时放行。固定返回方法可能持续到目标进程结束。遇到异常可关闭插件并完全退出微信后重开。
+
+## 2.8.0-jinsb.10 的撤回解析适配
+
+- 兼容二进制数据字段：撤回通知或消息包装的 `data` 等字段为 NSData 时，按 UTF-8 解码后查找撤回 XML 段，最多读取 64 KB。新增 `xml`、`revokeXml`、`data` 候选字段。
+- 支持字段字典形式的自身撤回：直接读取 `revokemsg` 或 `sysmsg.revokemsg` 里的 `replacemsg` 文案（你/妳/You 撤回了……），命中时放行，不再拦截本人撤回。该判断只看文案开头，其他语言仍可能误判。
+- 兼容数组形式的批量撤回：逐项判断，全部为本人撤回时放行，否则拦截其余项；各项都解析不出 XML 时只记一条诊断。
+- 补全会话与原消息编号取值：从包装对象的 `originMsgWrap`、`msgWrap`、`m_msgWrap`、`messageWrap` 找原消息；从 `revokemsg` 内的 `session`、`chatName`、`m_nsChatName`、`fromusr`、`fromUser`、`toUser` 及 `originMsgSvrId` 补全会话与编号。
+- 诊断日志的 `撤回提示 参数结构` 增加数组、代理对象（是否可调用 `class`、类名）以及 `sysmsg`、`originMsgWrap`、`chatName`、`bytes`、`length` 等字段名，仍不记录字段值。
 
 ## 2.8.0-jinsb.9 的撤回参数诊断
 

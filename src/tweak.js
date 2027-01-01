@@ -104,6 +104,7 @@
     info("已启用 " + keys.filter(enabled).join(","));
     update(false);
     if (cfg.diagnostics && lastStatus) info("最近一次撤回提示 " + lastStatus);
+    if (cfg.diagnostics && lastProbe) info("最近一次撤回参数结构 " + lastProbe);
     if (cfg.diagnostics && !stopReport) {
       stopReport = every(30, function () {
         if (active) info("累计触发 " + JSON.stringify(counts));
@@ -768,10 +769,12 @@
     } catch (_) { info("撤回提示 排队异常，继续保留原消息"); }
   }
   // 读不出撤回内容时只记录参数结构：类型、类名、可用字段名。不记录任何字段值。
-  var probes = 0;
+  var probes = 0, lastProbe = "";
   var probeFields = ["m_nsContent", "m_nsFromUsr", "m_nsToUsr", "m_nsRealChatUsr", "m_uiMessageType", "m_uiMesLocalID",
     "m_uiCreateTime", "msgContent", "content", "revokemsg", "sysmsg", "session", "newmsgid", "newMsgId", "msgWrap",
-    "m_msgWrap", "messageWrap", "originMsgWrap", "chatName", "m_nsChatName", "svrId", "msgId", "bytes", "length"].concat(serverFields);
+    "m_msgWrap", "messageWrap", "originMsgWrap", "chatName", "m_nsChatName", "svrId", "msgId", "bytes", "length",
+    "fromUserName", "toUserName", "createTime", "msgSource", "clientMsgId", "revokeContent", "revokeMsg",
+    "msgList", "items", "wraps", "count"].concat(serverFields);
   function shape(value) {
     if (value == null) return { type: "空" };
     if (typeof value === "string")
@@ -798,9 +801,10 @@
     return out;
   }
   function logProbe(wrap, chat, origin) {
-    if (!cfg.diagnostics || probes >= 6) return;
+    try { lastProbe = JSON.stringify([wrap, chat, origin].map(shape)); } catch (_) {}
+    if (!cfg.diagnostics || probes >= 6 || !lastProbe) return;
     probes++;
-    try { info("撤回提示 参数结构 " + JSON.stringify([wrap, chat, origin].map(shape))); } catch (_) {}
+    info("撤回提示 参数结构 " + lastProbe);
   }
   function protect(self, orig, wrap, chat, origin) {
     if (Array.isArray(wrap)) {
@@ -948,7 +952,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.10 / 微信 8.0.81");
+  info("2.8.0-jinsb.11 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

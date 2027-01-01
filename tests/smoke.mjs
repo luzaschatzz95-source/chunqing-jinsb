@@ -1,0 +1,150 @@
+// Run with node tests/smoke.mjs. No private messages or device logs in fixtures.
+import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { createHash } from 'node:crypto';
+const read = path => readFileSync(path, 'utf8');
+const entry = JSON.parse(read('repo.json')).packages.find(p => p.id === 'com.chunqing.jinsb');
+const data = read(entry.file);
+assert.equal(createHash('sha256').update(data).digest('hex'), entry.sha256);
+const pkg = JSON.parse(data);
+assert.equal(pkg.app, 'com.tencent.xin');
+assert.equal(pkg.id, entry.id);
+assert.equal(pkg.version, entry.version);
+assert.equal(pkg.script, read('src/tweak.js'));
+assert.ok(pkg.script.includes(pkg.version));
+assert.doesNotMatch(pkg.script, /\.call\(["'](?:setValue:forKey:|valueForKey:)/);
+const defaults = Object.fromEntries(pkg.prefs.filter(p => p.key).map(p => [p.key, p.default]));
+function setup(override = {}, options = {}) {
+  const cfg = {...defaults, ...override}, logs = [], hooks = {}, fixed = {}, timers = new Map();
+  let changed, switchOn, reads = 0, duplicate = 0;
+  const api = {
+    log: s => logs.push(s), pref(k) { reads++; return cfg[k]; },
+    onPrefs(fn) { changed = fn; }, onSwitch(fn) { switchOn = fn; },
+    cls: name => options.absent?.has(name) ? null : options.classes?.[name] || {},
+    hook(name, sel, fn) {
+      const id = name + ' ' + sel;
+      if (options.failed?.has(id)) return false;
+      if (hooks[id]) duplicate++;
+      hooks[id] = fn;
+      return true;
+    },
+    always(name, sel, n) {
+      const id = name + ' ' + sel;
+      if (fixed[id]) duplicate++;
+      fixed[id] = { n, on: true };
+      return on => { fixed[id].on = on; };
+    },
+    every(sec, fn) { timers.set(sec, fn); return () => timers.delete(sec); }
+  };
+  if (options.noAlways) delete api.always;
+  runInNewContext(pkg.script, api, {timeout: 2000});
+  return { logs, hooks, fixed, timers, switchOn,
+    reads: () => reads, duplicate: () => duplicate,
+    change(patch) { Object.assign(cfg, patch); changed(); },
+    invoke(id, original, args = [], self = {}) {
+      let calls = 0;
+      const result = hooks[id](self, () => { calls++; return original; }, ...args);
+      return { result, calls };
+    }
+  };
+}
+function obj(methods) {
+  return {call(sel, ...args) {
+    if (sel === 'respondsToSelector:') return Object.hasOwn(methods, args[0]);
+    if (!Object.hasOwn(methods, sel)) throw Error('Unsupported selector');
+    return typeof methods[sel] === 'function' ? methods[sel](...args) : methods[sel];
+  }};
+}
+const a = setup();
+assert.equal(Object.keys(a.fixed).length, 0);
+assert.ok(!Object.keys(a.hooks).some(k => /Camera|SelectController|WCDataItem/.test(k)));
+const revoke = 'MessageRevokeMgr onRevokeMsg:';
+const asyncMsg = 'CMessageMgr AsyncOnAddMsg:MsgWrap:';
+const wrap = (type, text) => obj({m_uiMessageType: type, m_nsContent: text});
+const xml = '<sysmsg><revokemsg><replacemsg><![CDATA[测试用户撤回了一条消息]]></replacemsg></revokemsg></sysmsg>';
+const own = xml.replace('测试用户', '你');
+const checks = [
+  [revoke, 'ok', [wrap(10002, xml)], 0],
+  [revoke, 'ok', [wrap(10002, own)], 1],
+  ['MessageBatchRevokeMgr onRevokeMsg:', 'ok', [xml], 0],
+  ['MessageRevokeMgr addRevokeWrapNewFormat:toChat:originMsgWrap:', 'ok', [xml], 0],
+  [asyncMsg, 'ok', ['privateChat', wrap(1, xml)], 1],
+  [asyncMsg, 'ok', ['privateChat', wrap(10002, '<normal/>')], 1],
+  [asyncMsg, 'ok', ['privateChat', wrap(10002, own)], 1],
+  [asyncMsg, 'ok', ['privateChat', wrap(10002, xml)], 0],
+  [asyncMsg, 'ok', ['privateChat', obj({})], 1]
+];
+for (const [id, orig, args, calls] of checks) assert.equal(a.invoke(id, orig, args).calls, calls, id);
+const typing = 'TypingController sendChatStatusInternal:';
+const reads = a.reads();
+for (const id of [typing, 'TypingController trySendTyping:']) {
+  for (const status of [1, 2, 3, 4]) assert.equal(a.invoke(id, true, [status]).calls, status === 1 ? 0 : 1);
+}
+assert.equal(a.invoke(typing, true, [1]).result, false);
+for (const id of Object.keys(a.hooks).filter(k => k.includes('MultiSelectMaxCount'))) {
+  for (const [n, result] of [[0,0],[99,99],[100,500],[499,500],[500,500],[700,700]]) {
+    assert.deepEqual(a.invoke(id, n), {result, calls: 1});
+  }
+}
+assert.equal(a.reads(), reads);
+a.change({antiRevoke:false, multiSelectLimit:false, hideTypingState:false, diagnostics:true});
+assert.equal(a.invoke(revoke, 42, [xml]).result, 42);
+assert.equal(a.invoke(typing, true, [1]).result, true);
+assert.equal(a.invoke('BaseMsgContentViewController getMultiSelectMaxCount',100).result,100);
+a.timers.get(30)();
+assert.ok(a.logs.some(s => s.includes('累计触发')));
+assert.doesNotMatch(a.logs.join(' '), /privateChat|测试用户|<sysmsg>/);
+a.change({diagnostics:false, scanRearCameraEnabled:true, forwardLimit:true});
+assert.ok(!a.timers.has(30));
+const camera = 'CameraScannerView defaultCaptureDevice';
+const rear = obj({position:1}), front = obj({position:2});
+const scanner = obj({'wideAngleCameraDeviceWithPosition:': n => n === 1 ? rear : null});
+assert.equal(a.invoke(camera,front,[],scanner).result,rear);
+assert.equal(a.invoke(camera,rear,[],scanner).result,rear);
+assert.equal(a.invoke(camera,front,[],obj({})).result,front);
+let limit = 9;
+const picker = obj({maxSelectionCount:()=>limit,'setMaxSelectionCount:': n => {limit=n;}});
+assert.equal(a.invoke('SessionSelectController checkAndAllowNewSelect:',false,[],picker).result,false);
+assert.equal(limit,50);
+const ad = 'WCAdvertiseDataHelper addAdvertiseDataList:';
+const jsEvent = 'JSEvent initWithDelegate:parameters:';
+a.change({adBlockEnabled:true});
+assert.equal(a.fixed[ad].on,true);
+assert.equal(a.fixed['WAAppTask isSplashADFinished'].n,1);
+assert.ok(!Object.keys(a.hooks).some(k=>/^WCDataItem |^\+NSURL /.test(k)));
+assert.equal(a.invoke(jsEvent, 'original', [null,{reqUrl:'https://mp.weixin.qq.com/mp/getappmsgad?a=1'}]).result,null);
+assert.equal(a.invoke(jsEvent, 'original', [null,{reqUrl:'https://example.com/mp/getappmsgad'}]).result,'original');
+a.change({'ads.timeline':false});
+assert.equal(a.fixed[ad].on,false);
+a.change({adBlockEnabled:false, 'ads.timeline':true});
+assert.equal(a.invoke(jsEvent, 'original', [null,{reqUrl:'mp/getappmsgad'}]).result,'original');
+assert.ok(Object.values(a.fixed).every(x => !x.on));
+a.switchOn(false); a.switchOn(true);
+a.change({adBlockEnabled:true});
+assert.equal(a.fixed[ad].on,true);
+assert.equal(a.duplicate(),0);
+const b = setup({adBlockEnabled:true}, {noAlways:true});
+assert.equal(b.invoke(ad,'original').calls,0);
+b.change({adBlockEnabled:false});
+assert.equal(b.invoke(ad,'original').calls,1);
+const absent = new Set(['MessageBatchRevokeMgr', 'CameraScannerView']);
+const c = setup({scanRearCameraEnabled:true}, {absent, failed:new Set([revoke])});
+absent.delete('CameraScannerView');
+for (let i=0; i<5; i++) c.timers.get(3)();
+assert.ok(c.hooks[camera]);
+assert.ok(!c.timers.has(3));
+assert.match(c.logs.at(-1), /"failed":2,"pending":0/);
+assert.equal(c.duplicate(),0);
+const d = setup({}, {absent:new Set(['MessageBatchRevokeMgr'])});
+d.change({antiRevoke:false});
+assert.equal(d.timers.has(3),false);
+d.change({antiRevoke:true});
+assert.equal(d.timers.has(3),true);
+const e = setup({adBlockEnabled:true}, {classes:{BrandAdDataParser:obj({'aidForContent:': content=>content === 'ad' ? 123 : 0})}});
+const discard = '+BrandTimelineMsgMgr canTimlineMsgDiscard:';
+assert.equal(e.invoke(discard,false,[wrap(1,'news')]).result,false);
+assert.equal(e.invoke(discard,false,[wrap(1,'ad')]).result,true);
+e.change({'ads.list':false});
+assert.equal(e.invoke(discard,false,[wrap(1,'ad')]).result,false);
+console.log('PASS: package, recall, typing, limits, camera, ads, preference changes, timers, privacy and failures');

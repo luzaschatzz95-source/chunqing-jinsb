@@ -101,6 +101,7 @@
     else if (!cfg.revokeBanner) removeBanner();
     info("已启用 " + keys.filter(enabled).join(","));
     update(false);
+    if (cfg.diagnostics && lastStatus) info("最近一次撤回提示 " + lastStatus);
     if (cfg.diagnostics && !stopReport) {
       stopReport = every(30, function () {
         if (active) info("累计触发 " + JSON.stringify(counts));
@@ -110,8 +111,14 @@
 
   // 撤回指令。不要把一般系统通知当成撤回。
   function xmlOf(wrap) {
-    var text = typeof wrap === "string" ? wrap : get(wrap, "m_nsContent");
-    return typeof text === "string" ? text : "";
+    if (typeof wrap === "string") return wrap;
+    var names = ["m_nsContent", "msgContent", "content"];
+    for (var i = 0; i < names.length; i++) {
+      var text = get(wrap, names[i]);
+      if (text && typeof text !== "string") text = get(text, "string");
+      if (typeof text === "string" && /<revokemsg\b|<replacemsg\b|<newmsgid\b/i.test(text)) return text;
+    }
+    return "";
   }
   function ownRecall(xml) {
     return /<replacemsg[^>]*>\s*(?:<!\[CDATA\[\s*)?(?:你|妳|You)\s*(?:撤回了|已撤回|已收回|recalled a message)/i.test(xml);
@@ -209,12 +216,14 @@
     }
     return digits(raw);
   }
-  function markFor(wrap) {
+  function markFor(wrap, stats, target) {
     if (!wrap || !marks.length) return null;
     var raw = get(wrap, "m_n64MesSvrID");
+    if (stats && raw != null) stats.ids++;
     // 近似值只能用于排除，绝不用于确认。
     if (!marks.some(function (m) { return m.local || Number(m.id) === Number(raw); })) return null;
     var id = serverId(wrap, raw);
+    if (stats && id && target.id === id) stats.exact++;
     var from = sessionId(get(wrap, "m_nsFromUsr")), to = sessionId(get(wrap, "m_nsToUsr"));
     var room = /@chatroom$/.test(to) ? to : from;
     if (!room) return null;
@@ -230,10 +239,43 @@
     }
     return null;
   }
+  // 只读界面已提供的属性。部分行直接持有消息，部分行通过子视图或模型提供。
+  function first(obj, names) {
+    for (var i = 0; obj && i < names.length; i++) {
+      var v = get(obj, names[i]);
+      if (v != null && v !== "") return v;
+    }
+  }
   function messageOf(cell) {
-    var model = get(cell, "viewModel") || get(cell, "messageViewModel") || get(cell, "m_viewModel");
-    return get(model, "messageWrap") || get(cell, "messageWrap") ||
-      get(model, "m_messageWrap") || get(cell, "m_msgWrap");
+    var model = get(cell, "viewModel");
+    var direct = get(model, "messageWrap");
+    if (direct) return direct;
+    var names = ["getMessageWrap", "messageWrap", "msgWrap", "m_messageWrap", "m_msgWrap", "msgData", "m_msgData"];
+    direct = first(cell, names);
+    if (direct) return direct;
+    model = model || first(cell, ["messageViewModel", "m_viewModel", "m_messageViewModel", "cellData", "m_cellData"]);
+    if (!model) return null;
+    if (supports(model, "m_n64MesSvrID")) return model;
+    return first(model, names) || first(first(model, ["parentViewModel", "parentModel"]), names);
+  }
+  function resolveCell(cell, row, canvas) {
+    var wrap = cell && messageOf(cell);
+    if (!wrap && row && row !== cell) wrap = messageOf(row);
+    if (wrap) return { cell: cell || row, wrap: wrap };
+    if (!row) return null;
+    // 限定在当前聊天行，避免遍历头像、引用卡片和其他消息的内容。
+    var children = get(canvas, "subviews");
+    if (!Array.isArray(children)) return null;
+    for (var i = 0; i < children.length && i < 6; i++) {
+      var child = children[i];
+      if (child === cell || get(child, "isHidden")) continue;
+      var type = cls("BaseMessageCellView");
+      if (!supports(child, "getMessageWrap") &&
+          !(type && supports(child, "isKindOfClass:") && child.call("isKindOfClass:", type))) continue;
+      wrap = messageOf(child);
+      if (wrap) return { cell: child, wrap: wrap };
+    }
+    return null;
   }
   function ancestor(view, name) {
     var type = cls(name);
@@ -304,7 +346,10 @@
     label.call("setText:", title);
     label.call("setFont:", cls("UIFont").call("boldSystemFontOfSize:", size));
     var layer = get(label, "layer");
-    if (layer) layer.call("setCornerRadius:", height / 2);
+    if (layer) {
+      layer.call("setCornerRadius:", height / 2);
+      if (supports(layer, "setZPosition:")) layer.call("setZPosition:", 10);
+    }
     if (!get(label, "superview")) {
       labels = labels.filter(function (v) { return !!get(v, "superview"); });
       labels.push(label);
@@ -313,17 +358,16 @@
     m.shown = true;
     once("position:" + size, "撤回提示 " + (size === 12 ? "已添加行内时间标记" : "已添加紧凑标记"));
   }
-  function paint(cell, row) {
+  function paint(cell, row, stats, target) {
     if (!marks.length && !labels.length) return null;
-    if (!cell) return null;
     var canvas = get(row, "contentView") || cell;
     if (!canvas) return null;
-    var wrap = messageOf(cell);
-    if (!wrap && row && !get(cell, "viewModel")) return null;
+    var source = resolveCell(cell, row, canvas);
+    if (stats && source) stats.wraps++;
     var old = badge(canvas);
-    var m = markFor(wrap);
-    if (!m) { detach(old); return null; }
-    place(cell, canvas, m, old);
+    var m = source && markFor(source.wrap, stats, target);
+    if (!m) { if (old && (source || !cell || (row && get(row, "cellView") === cell))) detach(old); return null; }
+    place(source.cell, canvas, m, old);
     return m;
   }
   function layout(self, orig) {
@@ -356,21 +400,45 @@
     }
     return h;
   });
-  function refreshMarks(target) {
-    if (typeof views !== "function") return;
-    var tables = [];
+  var lastStatus = "";
+  function reportMark(status) {
+    lastStatus = status;
+    info("撤回提示 " + status);
+  }
+  function refreshMarks(target, retry) {
+    if (typeof views !== "function") return "等待消息行布局";
+    var tables = [], visited = [], stats = { rows: 0, wraps: 0, ids: 0, exact: 0, matched: 0, errors: 0 };
     function check(cell, row) {
-      var m = paint(cell, row);
-      if (m === target) {
-        var table = ancestor(row || cell, "UITableView");
-        if (table && tables.indexOf(table) < 0) tables.push(table);
-      }
+      try {
+        var host = row || cell;
+        if (!host || visited.indexOf(cell || host) >= 0) return;
+        visited.push(cell || host);
+        stats.rows++;
+        var m = paint(cell, row, stats, target);
+        if (m === target && m.shown) {
+          stats.matched++;
+          var table = ancestor(host, "UITableView");
+          if (table && tables.indexOf(table) < 0) tables.push(table);
+        }
+      } catch (_) { stats.errors++; }
     }
-    try {
-      views("ChatTableViewCell").forEach(function (row) { check(get(row, "cellView"), row); });
-      if (!target.shown) views("BaseMessageCellView").forEach(function (cell) {
-        check(cell, ancestor(cell, "ChatTableViewCell"));
+    function each(name, fn) {
+      try { views(name).forEach(fn); } catch (_) { stats.errors++; }
+    }
+    each("ChatTableViewCell", function (row) { check(get(row, "cellView"), row); });
+    if (!stats.matched) each("BaseMessageCellView", function (cell) {
+      check(cell, ancestor(cell, "ChatTableViewCell"));
+    });
+    if (!stats.matched) each("UITableView", function (table) {
+      var rows = get(table, "visibleCells");
+      if (!Array.isArray(rows)) return;
+      rows.forEach(function (row) {
+        var type = cls("ChatTableViewCell");
+        if (type && supports(row, "isKindOfClass:") && row.call("isKindOfClass:", type))
+          check(get(row, "cellView"), row);
       });
+    });
+    if (!retry) try {
       tables.forEach(function (table) {
         if (get(table, "isDragging") || get(table, "isDecelerating") || get(table, "hasUncommittedUpdates")) return;
         // 原先已在底部才跟随行高变化。用户正在翻看历史时不主动滚动。
@@ -388,11 +456,22 @@
             table.call("setContentOffset:animated:", [offset[0], offset[1] + delta], false);
         }
       });
-    } catch (_) { once("scanError", "撤回提示 等待消息行重新布局"); }
+    } catch (_) { stats.errors++; }
+    return (stats.matched ? "已匹配" : "未匹配") + " " + JSON.stringify(stats);
+  }
+  function recheck(m, generation) {
+    if (generation !== noticeGeneration || !enabled("revokeNotice") || marks.indexOf(m) < 0) return;
+    var me = account();
+    if (m.owner && me && me !== m.owner) return;
+    m.shown = false;
+    var result = refreshMarks(m, true);
+    reportMark("复查 " + result);
+    if (cfg.diagnostics && !m.shown && !cfg.revokeBanner) showBanner("未定位到原消息行");
   }
   function remember(context) {
     if (!context.session || (!context.id && !context.local)) {
-      once("noTarget", "撤回提示 缺少会话或原消息编号，跳过标记");
+      reportMark(!context.session ? "缺少会话" : "缺少原消息编号");
+      if (cfg.diagnostics && !cfg.revokeBanner) showBanner(!context.session ? "未识别会话" : "缺少原消息编号");
       return;
     }
     for (var i = 0; i < marks.length; i++) {
@@ -406,13 +485,16 @@
       session: context.session, clock: clock, shown: false };
     marks.push(m);
     if (marks.length > 128) marks.shift();
-    refreshMarks(m);
-    if (!m.shown) once("waiting", "撤回提示 等待匹配原消息行");
+    reportMark("初查 " + refreshMarks(m, false));
+    // 重新加载消息列表会销毁旧行，下一轮从当前视图重新查找，不保留旧行引用。
+    if (typeof after === "function" && typeof views === "function")
+      after(0.55, function () { recheck(m, context.generation); });
     return m.shown;
   }
   function clearMarks() {
     var tables = [];
     marks = [];
+    lastStatus = "";
     labels.forEach(function (v) {
       try {
         var table = ancestor(v, "UITableView");
@@ -431,8 +513,8 @@
     banner = null;
     if (old) try { old.call("removeFromSuperview"); } catch (_) {}
   }
-  function showBanner() {
-    if (!cfg.revokeBanner || typeof after !== "function") return;
+  function showBanner(status) {
+    if ((!cfg.revokeBanner && !status) || typeof after !== "function") return;
     try {
       var app = get(cls("UIApplication"), "sharedApplication");
       if (!app || Number(get(app, "applicationState")) !== 0) return;
@@ -446,7 +528,7 @@
       var width = Math.min(216, bounds[2] - 28);
       var top = (Array.isArray(safe) ? safe[0] : 44) + 52;
       var label = cls("UILabel").call("alloc").call("initWithFrame:", [(bounds[2] - width) / 2, top, width, 34]);
-      label.call("setText:", "已拦截一条撤回");
+      label.call("setText:", status || "已拦截一条撤回");
       label.call("setTextAlignment:", 1);
       label.call("setUserInteractionEnabled:", false);
       label.call("setTextColor:", cls("UIColor").call("whiteColor"));
@@ -662,7 +744,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.5 / 微信 8.0.81");
+  info("2.8.0-jinsb.6 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

@@ -321,7 +321,7 @@ const cellLayout = 'BaseMessageCellView layoutSubviews';
 const rowClass = {}, tableClass = {};
 const inlineUI = {...ui, ChatTableViewCell:rowClass, UITableView:tableClass,
   UIFont:obj({'boldSystemFontOfSize:':size=>size}),
-  UIColor:obj({'colorWithRed:green:blue:alpha:':(...values)=>values,'colorWithWhite:alpha:':(...v)=>v}),
+  UIColor:obj({whiteColor:'white','colorWithRed:green:blue:alpha:':(...values)=>values,'colorWithWhite:alpha:':(...v)=>v}),
   UILabel:obj({alloc:()=>obj({'initWithFrame:':frame=>{
     const v = {frame};
     return Object.assign(v,obj({
@@ -371,6 +371,10 @@ inline.invoke(revoke,null,[msg]);
 assert.equal(jobs.length,1);
 fire(.12);
 assert.equal(first.h,89);
+first.label().call("removeFromSuperview");
+assert.ok(!first.label());
+fire(.55);
+assert.ok(first.label());
 assert.equal(first.offset,225);
 second.offset=50;
 assert.equal(second.h,64);
@@ -401,6 +405,7 @@ assert.ok(!first.label());
 signedIn='account';
 inline.invoke(revoke,null,[payload('privateChat',id2)]);
 fire(.12);
+fire(.55);
 assert.ok(second.label() && first.label());
 assert.equal(second.offset,50);
 assert.equal(first.label().text,stamp);
@@ -410,6 +415,7 @@ inline.invoke(revoke,null,[payload('group@chatroom','42')]);
 fire(.12);
 assert.ok(!group.label());
 visible.push(group);
+fire(.55);
 group.paint();
 assert.ok(group.label().frame[0]>=166);
 group.width=300;group.paint();
@@ -420,6 +426,7 @@ const original = rowFixture(incoming('0','privateChat','account',167));
 inline.invoke('MessageRevokeMgr addRevokeWrap:toChat:originMsgWrap:',null,[xml,'privateChat',original.message]);
 fire(.12);
 assert.ok(original.label());
+fire(.55);
 const anonymous=rowFixture(incoming('90'));
 inline.invoke(revoke,null,[xml]);
 fire(.12);
@@ -439,5 +446,43 @@ assert.ok(!first.label());
 inline.invoke(revoke,null,[msg]);fire(.12);
 assert.ok(first.label());
 inline.switchOn(false);
+fire(.55);
 assert.ok(!first.label());
 console.log('PASS: per-row recall time, exact 64-bit identity, reuse, scrolling, groups, local IDs, compact fallback and cleanup');
+
+// A visible chat row may not expose cellView or viewModel. No private KVC guesses.
+const variant = rowFixture(incoming(id2));
+let node = obj({getMessageWrap:()=>variant.message});
+let attached = false;
+const rowBody = obj({
+  bounds:[0,0,393,80],subviews:()=>[node],
+  'viewWithTag:':()=>variant.label(),
+  'addSubview:':v=>{variant.canvas.children.add(v); v.parent=variant.canvas;}
+});
+const altRow = obj({contentView:rowBody,'isKindOfClass:':c=>c===rowClass});
+const variantTable = obj({visibleCells:()=>attached?[altRow]:[]});
+const altLayout = setup({}, {classes:inlineUI,later,views:name=>name==='UITableView'?[variantTable]:[]});
+altLayout.invoke(revoke,null,[obj({msgContent:obj({string:payload('privateChat',id2)})})]);
+fire(.12);
+assert.ok(!variant.label());
+attached = true;
+fire(.55);
+assert.match(variant.label().text,/已撤回|对方撤回/);
+assert.match(altLayout.logs.join(' '),/复查 已匹配.*"exact":1/);
+altLayout.change({diagnostics:true});
+assert.match(altLayout.logs.join(' '),/最近一次撤回提示 复查 已匹配/);
+variant.message=incoming(id1);
+altLayout.invoke(rowLayout,null,[],altRow);
+assert.ok(!variant.label());
+altLayout.invoke(revoke,null,[obj({content:payload('privateChat',id1)})]);
+node=obj({cellData:obj({msgWrap:variant.message}),'isKindOfClass:':()=>true});
+fire(.12); fire(.55);
+assert.match(variant.label().text,/已撤回|对方撤回/);
+altLayout.invoke(revoke,null,[xml]);
+fire(.12);
+assert.equal(banners.at(-1).text,'未识别会话');
+assert.match(altLayout.logs.at(-1),/撤回提示 缺少会话/);
+fire(3);
+assert.equal(jobs.length,0);
+assert.doesNotMatch(altLayout.logs.join(' '),/privateChat|account|900719925474099|测试用户/);
+console.log('PASS: alternate content, visible rows, nested models, delayed redraw and anonymous diagnostic counts');

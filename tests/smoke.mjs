@@ -208,6 +208,19 @@ const alt = setup({revokeLocalNotice:true}, {classes:{...tipClasses, MMServiceCe
 })}});
 alt.invoke(revoke,null,[msg]);
 assert.equal(tips.length,4);
+
+// Batch array, dictionary payload, and array diagnostic shape checks.
+const batchRevoke = 'MessageBatchRevokeMgr onRevokeMsg:';
+const dictNotify = setup({revokeLocalNotice:true, diagnostics:true}, {classes:tipClasses});
+dictNotify.invoke(asyncMsg,null,['privateChat',wrap(1,'hello')],manager);
+assert.equal(dictNotify.invoke(batchRevoke,null,[[wrap(10002,payload('privateChat','9007199254740995'))]]).calls,0);
+assert.equal(tips.length,5);
+assert.equal(dictNotify.invoke(batchRevoke,null,[[{revokemsg:{session:'privateChat',newmsgid:'9007199254740996',replacemsg:'测试用户撤回了一条消息'}}]]).calls,0);
+assert.equal(tips.length,6);
+assert.equal(dictNotify.invoke(batchRevoke,null,[[{revokemsg:{session:'privateChat',newmsgid:'9007199254740997',replacemsg:'你撤回了一条消息'}}]]).calls,1);
+assert.equal(tips.length,6);
+dictNotify.invoke(revoke,null,[[{unknownField:1}]]);
+assert.ok(dictNotify.logs.some(s => s.includes('撤回提示 参数结构') && s.includes('"type":"array"')));
 assert.equal(tips[3].length,2);
 const fault = setup({revokeLocalNotice:true}, {classes:tipClasses});
 const broken = obj({[add4]:()=>{throw Error('privateChat');}});

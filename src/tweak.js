@@ -122,11 +122,25 @@
     }
     return "";
   }
+  function dataText(value) {
+    if (!value || typeof value !== "object" || !supports(value, "bytes") || !supports(value, "length")) return "";
+    var len = Number(get(value, "length"));
+    if (!len || len > 65536) return "";
+    var strCls = cls("NSString");
+    if (!strCls) return "";
+    try {
+      var s = strCls.call("alloc").call("initWithData:encoding:", value, 4);
+      return typeof s === "string" ? s : textValue(s);
+    } catch (_) { return ""; }
+  }
   function xmlOf(wrap) {
     if (typeof wrap === "string") return wrap;
-    var names = ["m_nsContent", "msgContent", "content", "m_nsText", "text"];
+    var rawData = dataText(wrap);
+    if (/<revokemsg\b|<replacemsg\b|<newmsgid\b/i.test(rawData)) return rawData;
+    var names = ["m_nsContent", "msgContent", "content", "m_nsText", "text", "xml", "revokeXml", "data"];
     for (var i = 0; i < names.length; i++) {
-      var text = textValue(get(wrap, names[i]));
+      var raw = get(wrap, names[i]);
+      var text = textValue(raw) || dataText(raw);
       if (/<revokemsg\b|<replacemsg\b|<newmsgid\b/i.test(text)) return text;
     }
     // 对象描述只接受完整的撤回段，避免把其他字段当作会话或消息编号。
@@ -134,8 +148,18 @@
     var section = /<revokemsg\b[^>]*>[\s\S]*?<\/revokemsg\s*>/i.exec(description);
     return section ? section[0] : "";
   }
+  function ownRecallText(text) {
+    return /^(?:你|妳|You)\s*(?:撤回了|已撤回|已收回|recalled a message)/i.test(String(text || "").trim());
+  }
   function ownRecall(xml) {
     return /<replacemsg[^>]*>\s*(?:<!\[CDATA\[\s*)?(?:你|妳|You)\s*(?:撤回了|已撤回|已收回|recalled a message)/i.test(xml);
+  }
+  function ownRecallWrap(wrap) {
+    if (!wrap || typeof wrap !== "object") return false;
+    var sys = get(wrap, "sysmsg");
+    var data = get(wrap, "revokemsg") || (sys && get(sys, "revokemsg")) || wrap;
+    var replace = textValue(get(data, "replacemsg") || get(data, "replaceMsg"));
+    return ownRecallText(replace);
   }
   // 先完成撤回拦截，在下一轮事件循环中写本地提示，不在微信处理消息的栈上重复写入。
   var messageManager = null, recentTips = [], insertingTip = false, noticeGeneration = 0;
@@ -679,22 +703,29 @@
       // 仅去掉撤回文案，不丢弃排在文案之后的 session 和 newmsgid。
       var header = xml.replace(/<replacemsg\b[^>]*>[\s\S]*?<\/replacemsg\s*>/ig, "");
       var me = account(), to = sessionId(get(wrap, "m_nsToUsr"));
-      var source = origin && (get(origin, "messageWrap") || origin);
+      var sys = wrap && typeof wrap === "object" ? get(wrap, "sysmsg") : null;
+      var data = (wrap && typeof wrap === "object" && (get(wrap, "revokemsg") || (sys && get(sys, "revokemsg")))) || wrap;
+      var source = (origin && (get(origin, "messageWrap") || origin)) ||
+        (wrap && typeof wrap === "object" && first(wrap, ["originMsgWrap", "msgWrap", "m_msgWrap", "messageWrap"]));
+      if (source && get(source, "messageWrap")) source = get(source, "messageWrap");
       var r = routeOf(source);
       var session = sessionId(chat) || sessionId(get(chat, "m_nsUsrName")) ||
-        sessionId(field(header, "session"));
+        sessionId(field(header, "session")) ||
+        sessionId(get(data, "session")) || sessionId(get(wrap, "session")) ||
+        sessionId(get(wrap, "chatName")) || sessionId(get(wrap, "m_nsChatName")) ||
+        sessionId(get(data, "chatName"));
       if (r.room && r.room !== me && !/@chatroom$/.test(session)) session = r.room;
       if (!session || session === me) {
-        var candidates = [r.from, r.to, sessionId(get(wrap, "m_nsFromUsr")), to];
+        var candidates = [r.from, r.to, sessionId(get(wrap, "m_nsFromUsr")), to,
+          sessionId(get(data, "fromusr")), sessionId(get(data, "fromUser")), sessionId(get(data, "toUser"))];
         session = candidates.filter(function (v) { return /@chatroom$/.test(v); })[0] ||
           candidates.filter(function (v) { return v && v !== me; })[0] || "";
       }
       // 只采用原消息的本地编号。撤回通知本身有另一个编号。
       var id = serverId(source, serverField(source)) || digits(field(header, "newmsgid"));
       // 有些通知已转换为字段字典。只读取明确指向原消息的编号。
-      if (!id && wrap && typeof wrap === "object") {
-        var data = get(wrap, "revokemsg") || wrap;
-        var originalId = get(data, "newmsgid") || get(data, "newMsgId");
+      if (!id && data && typeof data === "object") {
+        var originalId = get(data, "newmsgid") || get(data, "newMsgId") || get(data, "originMsgSvrId");
         id = digits(originalId) || digits(textValue(originalId));
       }
       var local = digits(get(source, "m_uiMesLocalID")), sent = digits(get(source, "m_uiCreateTime"));
@@ -739,25 +770,57 @@
   // 读不出撤回内容时只记录参数结构：类型、类名、可用字段名。不记录任何字段值。
   var probes = 0;
   var probeFields = ["m_nsContent", "m_nsFromUsr", "m_nsToUsr", "m_nsRealChatUsr", "m_uiMessageType", "m_uiMesLocalID",
-    "m_uiCreateTime", "msgContent", "content", "revokemsg", "session", "newmsgid", "newMsgId", "msgWrap", "m_msgWrap",
-    "messageWrap", "chatName", "svrId", "msgId"].concat(serverFields);
+    "m_uiCreateTime", "msgContent", "content", "revokemsg", "sysmsg", "session", "newmsgid", "newMsgId", "msgWrap",
+    "m_msgWrap", "messageWrap", "originMsgWrap", "chatName", "m_nsChatName", "svrId", "msgId", "bytes", "length"].concat(serverFields);
   function shape(value) {
     if (value == null) return { type: "空" };
     if (typeof value === "string")
       return { type: "string", length: value.length, revoke: /<revokemsg\b/i.test(value) };
     if (typeof value !== "object") return { type: typeof value };
-    var name = /^<([A-Za-z_][A-Za-z0-9_.]{0,80})[:>]/.exec(textValue(get(value, "description")));
-    return { type: "object", class: name ? name[1] : "",
-      keys: Object.keys(value).filter(function (k) { return k !== "call" && /^[A-Za-z_]{1,32}$/.test(k); }).slice(0, 20),
-      fields: probeFields.filter(function (k) { return supports(value, k); }) };
+    if (Array.isArray(value))
+      return { type: "array", length: value.length, items: value.slice(0, 3).map(shape) };
+    var isProxy = typeof value.call === "function";
+    var clsName = "";
+    if (isProxy) {
+      try { clsName = String(value.call("class") || ""); } catch (_) {}
+    }
+    var desc = textValue(get(value, "description"));
+    if (!clsName) {
+      var name = /^<([A-Za-z_][A-Za-z0-9_.]{0,80})[:>]/.exec(desc);
+      clsName = name ? name[1] : "";
+    }
+    var keys = Object.keys(value).filter(function (k) {
+      return k !== "call" && /^[A-Za-z0-9_.-]{1,40}$/.test(k);
+    }).slice(0, 20);
+    var out = { type: "object", proxy: isProxy, "class": clsName, keys: keys,
+      fields: isProxy ? probeFields.filter(function (k) { return supports(value, k); }) : [] };
+    if (desc) out.desc = { len: desc.length, head: desc.slice(0, 1), revoke: /<revokemsg\b/i.test(desc) };
+    return out;
+  }
+  function logProbe(wrap, chat, origin) {
+    if (!cfg.diagnostics || probes >= 6) return;
+    probes++;
+    try { info("撤回提示 参数结构 " + JSON.stringify([wrap, chat, origin].map(shape))); } catch (_) {}
   }
   function protect(self, orig, wrap, chat, origin) {
-    var xml = xmlOf(wrap);
-    if (ownRecall(xml)) return orig();
-    if (!xml && cfg.diagnostics && probes < 6) {
-      probes++;
-      try { info("撤回提示 参数结构 " + JSON.stringify([wrap, chat, origin].map(shape))); } catch (_) {}
+    if (Array.isArray(wrap)) {
+      if (!wrap.length) { logProbe(wrap, chat, origin); return true; }
+      var items = wrap.map(function (item) {
+        var itemXml = xmlOf(item);
+        return { item: item, xml: itemXml, own: ownRecall(itemXml) || ownRecallWrap(item) };
+      });
+      if (items.every(function (entry) { return entry.own; })) return orig();
+      var logged = false;
+      items.forEach(function (entry) {
+        if (entry.own) return;
+        if (!entry.xml && !logged) { logged = true; logProbe(wrap, chat, origin); }
+        blocked(entry.xml, entry.item, chat, origin);
+      });
+      return true;
     }
+    var xml = xmlOf(wrap);
+    if (ownRecall(xml) || ownRecallWrap(wrap)) return orig();
+    if (!xml) logProbe(wrap, chat, origin);
     blocked(xml, wrap, chat, origin);
     return true;
   }
@@ -885,7 +948,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.9 / 微信 8.0.81");
+  info("2.8.0-jinsb.10 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

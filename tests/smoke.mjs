@@ -37,6 +37,7 @@ function setup(override = {}, options = {}) {
     },
     every(sec, fn) { timers.set(sec, fn); return () => timers.delete(sec); }
   };
+  if (options.views) api.views=options.views;
   if (options.later) api.after = options.later;
   if (options.noAlways) delete api.always;
   runInNewContext(pkg.script, api, {timeout: 2000});
@@ -170,7 +171,7 @@ const tipClasses = {
   MMContext:obj({currentUserName:'account'})
 };
 const tips = [], manager = obj({[add4]:(...args)=>tips.push(args)});
-const notify = setup({}, {classes:tipClasses});
+const notify = setup({revokeLocalNotice:true}, {classes:tipClasses});
 assert.equal(notify.invoke(asyncMsg,null,['privateChat',wrap(1,'hello')],manager).calls,1);
 assert.equal(tips.length,0);
 assert.equal(notify.invoke(revoke,null,[wrap(10002,msg)]).calls,0);
@@ -202,13 +203,13 @@ notify.change({revokeNotice:true,antiRevoke:false});
 assert.equal(notify.invoke(revoke,null,[msg]).calls,1);
 assert.equal(tips.length,3);
 assert.doesNotMatch(notify.logs.join(' '), /privateChat|groupA@chatroom|测试用户|account|900719925474099/);
-const alt = setup({}, {classes:{...tipClasses, MMServiceCenter: obj({
+const alt = setup({revokeLocalNotice:true}, {classes:{...tipClasses, MMServiceCenter: obj({
   defaultCenter:obj({'getService:':()=>obj({[add2]:(...args)=>tips.push(args)})})
 })}});
 alt.invoke(revoke,null,[msg]);
 assert.equal(tips.length,4);
 assert.equal(tips[3].length,2);
-const fault = setup({}, {classes:tipClasses});
+const fault = setup({revokeLocalNotice:true}, {classes:tipClasses});
 const broken = obj({[add4]:()=>{throw Error('privateChat');}});
 assert.equal(fault.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],broken).calls,0);
 assert.doesNotMatch(fault.logs.join(' '),/privateChat/);
@@ -244,7 +245,7 @@ const ui = {
   }})})
 };
 const dual = obj({[add2]:(...args)=>emitted.push(args),[add4]:(...args)=>emitted.push(args)});
-const resident = setup({}, {classes:ui, later});
+const resident = setup({revokeLocalNotice:true,revokeBanner:true}, {classes:ui, later});
 const late = '<revokemsg><replacemsg><![CDATA[<session>wrong</session>]]></replacemsg><session>group@chatroom</session><newmsgid>99</newmsgid></revokemsg>';
 resident.invoke(revoke,null,[late]);
 resident.invoke(revoke,null,[late]);
@@ -277,7 +278,7 @@ signedIn = 'another';
 fire(0.12);
 assert.equal(emitted.length,2);
 signedIn = 'account';
-const fallback = setup({}, {classes:ui, later});
+const fallback = setup({revokeLocalNotice:true,revokeBanner:true}, {classes:ui, later});
 fallback.invoke(revoke,null,[msg]);
 fire(0.12);
 fire(0.65);
@@ -294,7 +295,7 @@ const localFive = add4 + 'Unique:';
 const altFields = {};
 const minimal = obj(Object.fromEntries(['MessageType','FromUsr','ToUsr','Content','CreateTime'].map(k=>
   ['setM_'+(['MessageType','CreateTime'].includes(k)?'ui':'ns')+k+':',v=>{altFields[k]=v;}])));
-const plain = setup({revokeBanner:false},{classes:{CMessageWrap:obj({alloc:()=>obj({
+const plain = setup({revokeLocalNotice:true,revokeBanner:false},{classes:{CMessageWrap:obj({alloc:()=>obj({
   init:()=>minimal,'setM_uiMessageType:':()=>{}
 })})},later});
 const writes = [];
@@ -308,3 +309,135 @@ assert.equal(writes.length,1);
 assert.deepEqual(writes[0].slice(2),[true,false,false]);
 assert.equal(jobs.length,0);
 console.log('PASS: secondary initializer, optional status setter and five-argument local writer');
+
+// Message rows are recycled. Simulate two adjacent integer IDs with identical JS Numbers.
+assert.equal(defaults.revokeNotice,true);
+assert.equal(defaults.revokeBanner,false);
+assert.equal(defaults.revokeLocalNotice,false);
+const rowLayout = 'ChatTableViewCell layoutSubviews';
+const reuse = 'ChatTableViewCell prepareForReuse';
+const rowHeight = 'BaseMessageViewModel rowHeight';
+const cellLayout = 'BaseMessageCellView layoutSubviews';
+const rowClass = {}, tableClass = {};
+const inlineUI = {...ui, ChatTableViewCell:rowClass, UITableView:tableClass,
+  UIFont:obj({'boldSystemFontOfSize:':size=>size}),
+  UIColor:obj({'colorWithRed:green:blue:alpha:':(...values)=>values,'colorWithWhite:alpha:':(...v)=>v}),
+  UILabel:obj({alloc:()=>obj({'initWithFrame:':frame=>{
+    const v = {frame};
+    return Object.assign(v,obj({
+      text:()=>v.text,frame:()=>v.frame,'setTag:':t=>v.tag=t,'setFrame:':r=>v.frame=r,'setText:':s=>v.text=s,
+      'setTextAlignment:':()=>{},'setTextColor:':c=>v.color=c,'setBackgroundColor:':c=>v.bg=c,
+      'setClipsToBounds:':()=>{},'setFont:':font=>v.font=font,'setUserInteractionEnabled:':value=>v.touch=value,
+      layer:obj({'setCornerRadius:':r=>v.radius=r}),superview:()=>v.parent,
+      removeFromSuperview:()=>{if(v.parent)v.parent.children.delete(v); v.parent=null;}
+    }));
+  }})})
+};
+const incoming = (id,from='privateChat',to='account',local=0) => obj({
+  m_n64MesSvrID:Number(id),m_nsFromUsr:from,m_nsToUsr:to,m_uiMesLocalID:local,
+  'valueForKeyPath:':key=>key==='m_n64MesSvrID.stringValue'?id:null
+});
+const visible = [];
+const inline = setup({}, {classes:inlineUI,later,views:name=>visible.map(v=>name==='ChatTableViewCell'?v.row:v.cell)});
+function rowFixture(message, width=106) {
+  const r = {message,h:64,updates:0,width,offset:200};
+  const table = obj({'isKindOfClass:':c=>c===tableClass,
+    contentOffset:()=>[0,r.offset],contentSize:()=>[393,736+r.h],
+    bounds:[0,0,393,620],adjustedContentInset:[0,0,20,0],layoutIfNeeded:()=>{},
+    'setContentOffset:animated:':v=>{r.offset=v[1];},reloadData:()=>{
+    r.updates++;
+    r.h=inline.invoke(rowHeight,64,[],r.model).result;
+    inline.invoke(rowLayout,null,[],r.row);
+  }});
+  r.model=obj({messageWrap:()=>r.message});
+  const part=(x,y,w,h)=>obj({bounds:[0,0,w,h],'isDescendantOfView:':()=>true,
+    'convertRect:toView:':()=>[x,y,w,h]});
+  r.cell=obj({viewModel:r.model,superview:()=>r.canvas,'isKindOfClass:':()=>false,
+    m_backgroundImageView:()=>part(60,12,r.width,42),getHeadImageView:part(12,8,40,40)});
+  r.row=obj({contentView:()=>r.canvas,cellView:r.cell,superview:table,'isKindOfClass:':c=>c===rowClass});
+  const children = new Set();
+  r.canvas={children,...obj({bounds:()=>[0,0,393,r.h],superview:r.row,'isKindOfClass:':()=>false,
+    'addSubview:':v=>{children.add(v); v.parent=r.canvas;},
+    'viewWithTag:':tag=>[...children].find(v=>v.tag===tag)})};
+  r.label=()=>[...children][0];
+  r.paint=()=>inline.invoke(rowLayout,null,[],r.row);
+  visible.push(r);
+  return r;
+}
+const first=rowFixture(incoming(id1)), second=rowFixture(incoming(id2));
+const other=rowFixture(incoming(id1,'anotherChat')), mine=rowFixture(incoming(id1,'account','privateChat'));
+inline.invoke(revoke,null,[msg]);
+inline.invoke(revoke,null,[msg]);
+assert.equal(jobs.length,1);
+fire(.12);
+assert.equal(first.h,89);
+assert.equal(first.offset,225);
+second.offset=50;
+assert.equal(second.h,64);
+assert.equal(first.label().frame[1],55);
+assert.equal(first.label().radius,11);
+assert.equal(first.label().touch,false);
+assert.match(first.label().text,/^对方撤回了一条消息 [0-2]\d:[0-5]\d$/);
+assert.ok(!second.label() && !other.label() && !mine.label());
+assert.equal(first.updates,1);
+assert.equal(other.updates,0);
+const stamp=first.label().text;
+first.paint(); first.paint();
+assert.equal(first.canvas.children.size,1);
+inline.invoke(reuse,null,[],first.row);
+assert.ok(!first.label());
+first.message=incoming(id2);first.paint();
+assert.ok(!first.label());
+first.message=incoming(id1);first.paint();
+assert.equal(first.label().text,stamp);
+inline.invoke(reuse,null,[],first.row);
+inline.invoke(cellLayout,null,[],first.cell);
+assert.equal(first.label().text,stamp);
+first.message=incoming(id1,'anotherChat');first.paint();
+assert.ok(!first.label());
+first.message=incoming(id1);first.paint();
+signedIn='another';first.paint();
+assert.ok(!first.label());
+signedIn='account';
+inline.invoke(revoke,null,[payload('privateChat',id2)]);
+fire(.12);
+assert.ok(second.label() && first.label());
+assert.equal(second.offset,50);
+assert.equal(first.label().text,stamp);
+const group=rowFixture(incoming('42','group@chatroom'));
+visible.pop();
+inline.invoke(revoke,null,[payload('group@chatroom','42')]);
+fire(.12);
+assert.ok(!group.label());
+visible.push(group);
+group.paint();
+assert.ok(group.label().frame[0]>=166);
+group.width=300;group.paint();
+assert.equal(group.label().text,'已撤回');
+group.h=inline.invoke(rowHeight,64,[],group.model).result;group.paint();
+assert.match(group.label().text,/对方撤回/);
+const original = rowFixture(incoming('0','privateChat','account',167));
+inline.invoke('MessageRevokeMgr addRevokeWrap:toChat:originMsgWrap:',null,[xml,'privateChat',original.message]);
+fire(.12);
+assert.ok(original.label());
+const anonymous=rowFixture(incoming('90'));
+inline.invoke(revoke,null,[xml]);
+fire(.12);
+assert.ok(!anonymous.label());
+const noExact = rowFixture(obj({m_n64MesSvrID:Number(id1),m_nsFromUsr:'privateChat',m_nsToUsr:'account'}));
+noExact.paint();
+assert.ok(!noExact.label());
+assert.equal(jobs.length,0);
+assert.equal(banners.length,2);
+assert.doesNotMatch(inline.logs.join(' '),/group@chatroom|privateChat|account|900719925474099/);
+inline.change({revokeNotice:false});
+for(const v of visible) assert.ok(!v.label());
+assert.equal(first.h,64);
+inline.change({revokeNotice:true});
+first.paint();
+assert.ok(!first.label());
+inline.invoke(revoke,null,[msg]);fire(.12);
+assert.ok(first.label());
+inline.switchOn(false);
+assert.ok(!first.label());
+console.log('PASS: per-row recall time, exact 64-bit identity, reuse, scrolling, groups, local IDs, compact fallback and cleanup');

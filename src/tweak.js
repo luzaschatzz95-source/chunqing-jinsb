@@ -5,7 +5,7 @@
 
   var cfg = {}, entries = [], seen = {}, counts = {};
   var stopRetry = null, stopReport = null, active = true;
-  var keys = ["antiRevoke", "revokeNotice", "revokeBanner", "hideTypingState", "multiSelectLimit", "forwardLimit",
+  var keys = ["antiRevoke", "revokeNotice", "revokeBanner", "revokeLocalNotice", "hideTypingState", "multiSelectLimit", "forwardLimit",
     "scanRearCameraEnabled", "adBlockEnabled", "ads.timeline", "ads.mini",
     "ads.list", "ads.article", "diagnostics"];
 
@@ -18,7 +18,7 @@
     once("hit:" + key, "首次触发 " + key);
   }
   function enabled(key) {
-    if (key === "revokeBanner" && !enabled("revokeNotice")) return false;
+    if ((key === "revokeBanner" || key === "revokeLocalNotice") && !enabled("revokeNotice")) return false;
     if (key === "revokeNotice" && !cfg.antiRevoke) return false;
     return active && cfg[key] && (key.indexOf("ads.") !== 0 || cfg.adBlockEnabled);
   }
@@ -194,6 +194,236 @@
     return "";
   }
 
+  // 行内标记。仅保留本次运行的标识和时间，不保存正文、对象或索引路径。
+  var marks = [], labels = [], badgeTag = 0x43515235, extra = 25;
+  function digits(v) {
+    if (typeof v === "number" && !Number.isSafeInteger(v)) return "";
+    var s = typeof v === "string" || typeof v === "number" ? String(v).replace(/^0+/, "") : "";
+    return /^[1-9]\d{0,19}$/.test(s) ? s : "";
+  }
+  function serverId(wrap, raw) {
+    // jinsb 会把 64 位整数转成 Number。仅对已确认存在的数值属性，在原生侧先转成十进制字符串。
+    if (typeof raw === "number" && !Number.isSafeInteger(raw) && supports(wrap, "valueForKeyPath:")) {
+      try { return digits(wrap.call("valueForKeyPath:", "m_n64MesSvrID.stringValue")); }
+      catch (_) { return ""; }
+    }
+    return digits(raw);
+  }
+  function markFor(wrap) {
+    if (!wrap || !marks.length) return null;
+    var raw = get(wrap, "m_n64MesSvrID");
+    // 近似值只能用于排除，绝不用于确认。
+    if (!marks.some(function (m) { return m.local || Number(m.id) === Number(raw); })) return null;
+    var id = serverId(wrap, raw);
+    var from = sessionId(get(wrap, "m_nsFromUsr")), to = sessionId(get(wrap, "m_nsToUsr"));
+    var room = /@chatroom$/.test(to) ? to : from;
+    if (!room) return null;
+    for (var i = marks.length - 1; i >= 0; i--) {
+      var m = marks[i];
+      if (m.session !== room) continue;
+      if (m.id ? m.id !== id : m.local !== digits(get(wrap, "m_uiMesLocalID"))) continue;
+      var me = account();
+      if ((!m.id && !me) || (m.owner && me && m.owner !== me) || (me && (from === me ||
+          sessionId(get(wrap, "m_nsRealChatUsr")) === me))) return null;
+      if (!/@chatroom$/.test(room) && to && m.owner && to !== m.owner) return null;
+      return m;
+    }
+    return null;
+  }
+  function messageOf(cell) {
+    var model = get(cell, "viewModel") || get(cell, "messageViewModel") || get(cell, "m_viewModel");
+    return get(model, "messageWrap") || get(cell, "messageWrap") ||
+      get(model, "m_messageWrap") || get(cell, "m_msgWrap");
+  }
+  function ancestor(view, name) {
+    var type = cls(name);
+    if (!type) return null;
+    for (var i = 0; view && i < 12; i++, view = get(view, "superview")) {
+      if (supports(view, "isKindOfClass:") && view.call("isKindOfClass:", type)) return view;
+    }
+    return null;
+  }
+  function badge(canvas) {
+    if (!canvas || !labels.length) return null;
+    return canvas.call("viewWithTag:", badgeTag);
+  }
+  function detach(label) {
+    if (!label) return;
+    label.call("removeFromSuperview");
+    labels = labels.filter(function (v) { return v !== label; });
+  }
+  function frameOf(cell, canvas, names) {
+    for (var i = 0; i < names.length; i++) {
+      var v = get(cell, names[i]), r = get(v, "bounds");
+      if (!Array.isArray(r) || r[2] < 12 || r[3] < 12 || get(v, "isHidden")) continue;
+      if (!supports(v, "convertRect:toView:") || !v.call("isDescendantOfView:", canvas)) continue;
+      var frame = v.call("convertRect:toView:", r, canvas);
+      if (Array.isArray(frame)) return frame;
+    }
+    return null;
+  }
+  function place(cell, canvas, m, label) {
+    var b = get(canvas, "bounds");
+    if (!Array.isArray(b) || b[2] < 50 || b[3] < 18) { detach(label); return; }
+    var bubble = frameOf(cell, canvas, ["m_backgroundImageView", "backgroundImageView", "m_bubbleView", "bubbleView", "m_bgView"]);
+    var avatar = frameOf(cell, canvas, ["getHeadImageView", "m_headImageView", "headImageView"]);
+    var width = Math.min(176, b[2] - 12), height = 22, size = 12;
+    var x = avatar ? Math.max(4, avatar[0] - 8) : 5, y = b[3] - height - 1;
+    var bottom = bubble ? bubble[1] + bubble[3] : 0;
+    if (avatar) bottom = Math.max(bottom, avatar[1] + avatar[3]);
+    var title = "对方撤回了一条消息 " + m.clock;
+    if (bubble && bottom <= y) y = Math.min(y, bottom + 1);
+    else if (width < 152 || (bubble ? bottom > y : !m.height || b[3] < m.height - 1)) {
+      // 行高被缓存或由其他消息类型独立计算时，避开正文，不跨到下一行。
+      if (bubble && bubble[0] + bubble[2] + width + 10 <= b[2]) {
+        x = bubble[0] + bubble[2] + 5;
+        y = Math.max(0, Math.min(y, bubble[1] + bubble[3] - height));
+      } else {
+        title = "已撤回";
+        width = 42; height = 16; size = 10;
+        x = Math.max(1, (avatar ? avatar[0] + avatar[2] / 2 : 30) - width / 2);
+        y = Math.max(0, Math.min(b[3] - height, avatar ? avatar[1] + avatar[3] : b[3] - height));
+      }
+    }
+    var frame = [Math.min(x, b[2] - width - 2), y, width, height];
+    if (!label) {
+      label = cls("UILabel").call("alloc").call("initWithFrame:", frame);
+      label.call("setTag:", badgeTag);
+      label.call("setTextAlignment:", 1);
+      label.call("setUserInteractionEnabled:", false);
+      var color = cls("UIColor");
+      label.call("setTextColor:", color.call("colorWithRed:green:blue:alpha:", 0.76, 0.25, 0.29, 1));
+      label.call("setBackgroundColor:", color.call("colorWithWhite:alpha:", 1, 0.72));
+      label.call("setClipsToBounds:", true);
+    } else {
+      var before = get(label, "frame");
+      if (!Array.isArray(before) || frame.some(function (v, i) { return Math.abs(v - before[i]) > 0.25; }))
+        label.call("setFrame:", frame);
+      if (get(label, "text") === title) { m.shown = true; return; }
+    }
+    label.call("setText:", title);
+    label.call("setFont:", cls("UIFont").call("boldSystemFontOfSize:", size));
+    var layer = get(label, "layer");
+    if (layer) layer.call("setCornerRadius:", height / 2);
+    if (!get(label, "superview")) {
+      labels = labels.filter(function (v) { return !!get(v, "superview"); });
+      labels.push(label);
+      canvas.call("addSubview:", label);
+    }
+    m.shown = true;
+    once("position:" + size, "撤回提示 " + (size === 12 ? "已添加行内时间标记" : "已添加紧凑标记"));
+  }
+  function paint(cell, row) {
+    if (!marks.length && !labels.length) return null;
+    if (!cell) return null;
+    var canvas = get(row, "contentView") || cell;
+    if (!canvas) return null;
+    var wrap = messageOf(cell);
+    if (!wrap && row && !get(cell, "viewModel")) return null;
+    var old = badge(canvas);
+    var m = markFor(wrap);
+    if (!m) { detach(old); return null; }
+    place(cell, canvas, m, old);
+    return m;
+  }
+  function layout(self, orig) {
+    var result = orig();
+    if (marks.length || labels.length) {
+      try { paint(get(self, "cellView"), self); }
+      catch (_) { once("layoutError", "撤回提示 行布局不可用"); }
+    }
+    return result;
+  }
+  register("revokeNotice", "ChatTableViewCell", "layoutSubviews", layout);
+  register("revokeNotice", "ChatTableViewCell", "prepareForReuse", function (row, orig) {
+    try { detach(badge(get(row, "contentView"))); } catch (_) {}
+    return orig();
+  });
+  register("revokeNotice", "BaseMessageCellView", "layoutSubviews", function (cell, orig) {
+    var result = orig();
+    if (marks.length || labels.length) {
+      try {
+        paint(cell, ancestor(cell, "ChatTableViewCell"));
+      } catch (_) { once("cellError", "撤回提示 气泡布局不可用"); }
+    }
+    return result;
+  });
+  register("revokeNotice", "BaseMessageViewModel", "rowHeight", function (model, orig) {
+    var h = orig();
+    if (marks.length && typeof h === "number" && h > 0) {
+      var m = markFor(get(model, "messageWrap"));
+      if (m) { m.height = h + extra; return m.height; }
+    }
+    return h;
+  });
+  function refreshMarks(target) {
+    if (typeof views !== "function") return;
+    var tables = [];
+    function check(cell, row) {
+      var m = paint(cell, row);
+      if (m === target) {
+        var table = ancestor(row || cell, "UITableView");
+        if (table && tables.indexOf(table) < 0) tables.push(table);
+      }
+    }
+    try {
+      views("ChatTableViewCell").forEach(function (row) { check(get(row, "cellView"), row); });
+      if (!target.shown) views("BaseMessageCellView").forEach(function (cell) {
+        check(cell, ancestor(cell, "ChatTableViewCell"));
+      });
+      tables.forEach(function (table) {
+        if (get(table, "isDragging") || get(table, "isDecelerating") || get(table, "hasUncommittedUpdates")) return;
+        // 原先已在底部才跟随行高变化。用户正在翻看历史时不主动滚动。
+        var offset = get(table, "contentOffset"), size = get(table, "contentSize");
+        var bounds = get(table, "bounds"), inset = get(table, "adjustedContentInset");
+        var pinned = [offset, size, bounds, inset].every(Array.isArray) &&
+          Math.abs(offset[1] + bounds[3] - inset[2] - size[1]) < 3;
+        table.call("reloadData");
+        if (pinned) {
+          table.call("layoutIfNeeded");
+          var next = get(table, "contentSize");
+          if (!Array.isArray(next)) return;
+          var delta = next[1] - size[1];
+          if (delta > 0 && delta <= extra + 1)
+            table.call("setContentOffset:animated:", [offset[0], offset[1] + delta], false);
+        }
+      });
+    } catch (_) { once("scanError", "撤回提示 等待消息行重新布局"); }
+  }
+  function remember(context) {
+    if (!context.session || (!context.id && !context.local)) {
+      once("noTarget", "撤回提示 缺少会话或原消息编号，跳过标记");
+      return;
+    }
+    for (var i = 0; i < marks.length; i++) {
+      var prior = marks[i];
+      if (prior.owner === context.owner && prior.session === context.session &&
+          prior.id === context.id && prior.local === context.local) return prior.shown;
+    }
+    var date = new Date(context.created);
+    var clock = ("0" + date.getHours()).slice(-2) + ":" + ("0" + date.getMinutes()).slice(-2);
+    var m = { id: context.id, local: context.local, owner: context.owner,
+      session: context.session, clock: clock, shown: false };
+    marks.push(m);
+    if (marks.length > 128) marks.shift();
+    refreshMarks(m);
+    if (!m.shown) once("waiting", "撤回提示 等待匹配原消息行");
+    return m.shown;
+  }
+  function clearMarks() {
+    var tables = [];
+    marks = [];
+    labels.forEach(function (v) {
+      try {
+        var table = ancestor(v, "UITableView");
+        if (table && tables.indexOf(table) < 0) tables.push(table);
+        v.call("removeFromSuperview");
+      } catch (_) {}
+    });
+    labels = [];
+    tables.forEach(function (t) { try { t.call("reloadData"); } catch (_) {} });
+  }
+
   // 浮条独立于聊天记录，只在微信前台显示，不显示联系人或消息内容。
   var banner = null;
   function removeBanner() {
@@ -232,6 +462,7 @@
   function clearNotices() {
     noticeGeneration++;
     recentTips = [];
+    clearMarks();
     messageManager = null;
     removeBanner();
   }
@@ -246,7 +477,12 @@
     try {
       var me = account();
       if (context.owner && me && me !== context.owner) return;
-      if (!retry) showBanner();
+      if (!retry) {
+        var found = false;
+        try { found = remember(context); } catch (_) { once("markError", "撤回提示 标记暂不可用"); }
+        if (!found) showBanner();
+      }
+      if (!cfg.revokeLocalNotice) return;
       if (!context.session) { info("撤回提示 未识别会话，跳过写入"); return; }
       var writer = localWriter();
       if (!writer && !retry) {
@@ -280,14 +516,15 @@
         session = candidates.filter(function (v) { return /@chatroom$/.test(v); })[0] ||
           candidates.filter(function (v) { return v && v !== me; })[0] || "";
       }
-      var id = field(header, "newmsgid") || field(header, "msgid");
-      var exact = /^[1-9]\d{0,19}$/.test(id);
-      var key = session + "/" + (exact ? id : "?");
+      var id = digits(field(header, "newmsgid")) || serverId(origin, get(origin, "m_n64MesSvrID"));
+      var local = !id && me ? digits(get(origin, "m_uiMesLocalID")) : "";
+      var exact = id || local;
+      var key = me + "/" + session + "/" + (id || (local ? "L" + local : "?"));
       var now = Date.now();
       recentTips = recentTips.filter(function (t) { return t.until > now; });
       if (recentTips.some(function (t) { return t.key === key; })) return;
       // 先去重，再异步排队。只保留路由所需的字符串，不跨回调保存原始消息。
-      var context = { key: key, session: session, owner: me, generation: noticeGeneration,
+      var context = { key: key, id: id, local: local, session: session, owner: me, generation: noticeGeneration,
         recipient: me || (to !== session ? to : ""), time: Math.floor(now / 1000),
         created: now, until: now + (exact ? 60000 : 1000) };
       recentTips.push(context);
@@ -307,12 +544,12 @@
    "addRevokeWrapNewFormat:toChat:originMsgWrap:"].forEach(function (sel) {
     register("antiRevoke", "MessageRevokeMgr", sel, protect);
   });
-  register("revokeNotice", "CMessageMgr", "AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:", function (self, orig) {
+  register("revokeLocalNotice", "CMessageMgr", "AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:", function (self, orig) {
     if (!insertingTip) messageManager = self;
     return orig();
   });
   register("antiRevoke", "CMessageMgr", "AsyncOnAddMsg:MsgWrap:", function (self, orig, session, wrap) {
-    if (cfg.revokeNotice && !insertingTip) messageManager = self;
+    if (enabled("revokeLocalNotice") && !insertingTip) messageManager = self;
     if (Number(get(wrap, "m_uiMessageType")) !== 10002) return orig();
     var xml = xmlOf(wrap);
     if (!/<revokemsg(?:\s|>)/i.test(xml) || ownRecall(xml)) return orig();
@@ -425,7 +662,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.4 / 微信 8.0.81");
+  info("2.8.0-jinsb.5 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

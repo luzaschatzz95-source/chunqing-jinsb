@@ -42,6 +42,8 @@
     try { return !!obj && !!obj.call("respondsToSelector:", sel); } catch (_) { return false; }
   }
   function get(obj, sel) {
+    if (obj && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, sel) &&
+        typeof obj[sel] !== "function") return obj[sel];
     if (!supports(obj, sel)) return undefined;
     try { return obj.call(sel); } catch (_) { return undefined; }
   }
@@ -110,15 +112,27 @@
   }
 
   // 撤回指令。不要把一般系统通知当成撤回。
-  function xmlOf(wrap) {
-    if (typeof wrap === "string") return wrap;
-    var names = ["m_nsContent", "msgContent", "content"];
-    for (var i = 0; i < names.length; i++) {
-      var text = get(wrap, names[i]);
-      if (text && typeof text !== "string") text = get(text, "string");
-      if (typeof text === "string" && /<revokemsg\b|<replacemsg\b|<newmsgid\b/i.test(text)) return text;
+  function textValue(value) {
+    if (typeof value === "string") return value;
+    if (!value || typeof value !== "object") return "";
+    var keys = ["string", "stringValue", "UTF8String"];
+    for (var i = 0; i < keys.length; i++) {
+      var text = get(value, keys[i]);
+      if (typeof text === "string" && text.length) return text;
     }
     return "";
+  }
+  function xmlOf(wrap) {
+    if (typeof wrap === "string") return wrap;
+    var names = ["m_nsContent", "msgContent", "content", "m_nsText", "text"];
+    for (var i = 0; i < names.length; i++) {
+      var text = textValue(get(wrap, names[i]));
+      if (/<revokemsg\b|<replacemsg\b|<newmsgid\b/i.test(text)) return text;
+    }
+    // 对象描述只接受完整的撤回段，避免把其他字段当作会话或消息编号。
+    var description = textValue(get(wrap, "description"));
+    var section = /<revokemsg\b[^>]*>[\s\S]*?<\/revokemsg\s*>/i.exec(description);
+    return section ? section[0] : "";
   }
   function ownRecall(xml) {
     return /<replacemsg[^>]*>\s*(?:<!\[CDATA\[\s*)?(?:你|妳|You)\s*(?:撤回了|已撤回|已收回|recalled a message)/i.test(xml);
@@ -131,7 +145,8 @@
   var noticeText = "已拦截一条撤回，原消息已保留";
 
   function sessionId(value) {
-    return typeof value === "string" && /^[A-Za-z0-9_.@-]{1,256}$/.test(value.trim()) ? value.trim() : "";
+    var s = textValue(value).trim();
+    return /^[A-Za-z0-9_.@-]{1,256}$/.test(s) ? s : "";
   }
   function field(xml, tag) {
     var match = new RegExp("<" + tag + ">\\s*(?:<!\\[CDATA\\[([^\\]]{1,256})\\]\\]>|([^<>]{1,256}))\\s*</" + tag + ">", "i").exec(xml);
@@ -208,33 +223,68 @@
     var s = typeof v === "string" || typeof v === "number" ? String(v).replace(/^0+/, "") : "";
     return /^[1-9]\d{0,19}$/.test(s) ? s : "";
   }
-  function serverId(wrap, raw) {
-    // jinsb 会把 64 位整数转成 Number。仅对已确认存在的数值属性，在原生侧先转成十进制字符串。
-    if (typeof raw === "number" && !Number.isSafeInteger(raw) && supports(wrap, "valueForKeyPath:")) {
-      try { return digits(wrap.call("valueForKeyPath:", "m_n64MesSvrID.stringValue")); }
+  // 参考 007over 合集里 YY 与微信增强 Lite 使用的不同字段名。
+  var serverFields = ["m_n64MesSvrID", "m_ui64MesSvrID", "m_n64SvrID"];
+  function serverField(wrap) {
+    for (var i = 0; wrap && i < serverFields.length; i++) {
+      var name = serverFields[i], raw = get(wrap, name);
+      if (raw && typeof raw === "object") raw = textValue(raw);
+      if (digits(raw) || (typeof raw === "number" && Number.isInteger(raw) && raw > 0))
+        return { name: name, raw: raw };
+    }
+    return { name: "", raw: null };
+  }
+  function serverId(wrap, fieldInfo) {
+    var raw = fieldInfo.raw;
+    // JS 数字可能已舍入。只对已存在的数值属性在原生侧读取完整十进制字符串。
+    if (typeof raw === "number" && !Number.isSafeInteger(raw) &&
+        supports(wrap, fieldInfo.name) && supports(wrap, "valueForKeyPath:")) {
+      try { return digits(textValue(wrap.call("valueForKeyPath:", fieldInfo.name + ".stringValue"))); }
       catch (_) { return ""; }
     }
     return digits(raw);
   }
+  // 仅给原消息对象分配弱引用编号。列表重建对象后仍要核对完整编号和会话。
+  var originalKeys = new WeakMap(), nextObject = 0;
+  function objectKey(obj, create) {
+    if (!obj || typeof obj !== "object") return 0;
+    var key = originalKeys.get(obj);
+    if (!key && create) { key = ++nextObject; originalKeys.set(obj, key); }
+    return key || 0;
+  }
+  function routeOf(wrap) {
+    var from = sessionId(get(wrap, "m_nsFromUsr")), to = sessionId(get(wrap, "m_nsToUsr"));
+    return { from: from, to: to, room: /@chatroom$/.test(to) ? to : from };
+  }
   function markFor(wrap, stats, target) {
     if (!wrap || !marks.length) return null;
-    var raw = get(wrap, "m_n64MesSvrID");
-    if (stats && raw != null) stats.ids++;
-    // 近似值只能用于排除，绝不用于确认。
-    if (!marks.some(function (m) { return m.local || Number(m.id) === Number(raw); })) return null;
-    var id = serverId(wrap, raw);
+    var data = serverField(wrap), raw = data.raw, token = objectKey(wrap, false);
+    var local = marks.some(function (m) { return !!m.local; }) ? digits(get(wrap, "m_uiMesLocalID")) : "";
+    if (stats && (raw != null || local)) stats.ids++;
+    if (!marks.some(function (m) {
+      return (token && m.token === token) || (local && m.local === local) || (m.id && Number(m.id) === Number(raw));
+    })) return null;
+    var id = serverId(wrap, data);
     if (stats && id && target.id === id) stats.exact++;
-    var from = sessionId(get(wrap, "m_nsFromUsr")), to = sessionId(get(wrap, "m_nsToUsr"));
-    var room = /@chatroom$/.test(to) ? to : from;
-    if (!room) return null;
+    var r = routeOf(wrap), me = account();
+    if (me && (r.from === me || sessionId(get(wrap, "m_nsRealChatUsr")) === me)) return null;
     for (var i = marks.length - 1; i >= 0; i--) {
-      var m = marks[i];
-      if (m.session !== room) continue;
-      if (m.id ? m.id !== id : m.local !== digits(get(wrap, "m_uiMesLocalID"))) continue;
-      var me = account();
-      if ((!m.id && !me) || (m.owner && me && m.owner !== me) || (me && (from === me ||
-          sessionId(get(wrap, "m_nsRealChatUsr")) === me))) return null;
-      if (!/@chatroom$/.test(room) && to && m.owner && to !== m.owner) return null;
+      var m = marks[i], same = token && token === m.token;
+      if (m.owner && me && m.owner !== me) continue;
+      if (m.session && r.room && r.room !== m.session) continue;
+      if (m.id && id && m.id !== id) continue;
+      if (m.local && local && m.local !== local) continue;
+      if (m.recipient && r.to && r.to !== m.recipient) continue;
+      if (!same) {
+        if (!r.room || r.room !== m.session) continue;
+        if (!id || !m.id) {
+          // 仅本地编号时需要独立核对账号，且原消息时间不得冲突。
+          if (!local || local !== m.local || !m.owner || (me !== m.owner && r.to !== m.owner)) continue;
+          var when = digits(get(wrap, "m_uiCreateTime"));
+          if (when && m.sent && when !== m.sent) continue;
+        }
+      }
+      if (stats && target === m) stats.via = same ? "object" : (m.id && id ? "server" : "local");
       return m;
     }
     return null;
@@ -255,7 +305,7 @@
     if (direct) return direct;
     model = model || first(cell, ["messageViewModel", "m_viewModel", "m_messageViewModel", "cellData", "m_cellData"]);
     if (!model) return null;
-    if (supports(model, "m_n64MesSvrID")) return model;
+    if (supports(model, "m_uiMesLocalID") || serverFields.some(function (k) { return supports(model, k); })) return model;
     return first(model, names) || first(first(model, ["parentViewModel", "parentModel"]), names);
   }
   function resolveCell(cell, row, canvas) {
@@ -466,10 +516,11 @@
     m.shown = false;
     var result = refreshMarks(m, true);
     reportMark("复查 " + result);
+    if (m.shown) removeBanner();
     if (cfg.diagnostics && !m.shown && !cfg.revokeBanner) showBanner("未定位到原消息行");
   }
   function remember(context) {
-    if (!context.session || (!context.id && !context.local)) {
+    if (!context.token && (!context.session || (!context.id && !context.local))) {
       reportMark(!context.session ? "缺少会话" : "缺少原消息编号");
       if (cfg.diagnostics && !cfg.revokeBanner) showBanner(!context.session ? "未识别会话" : "缺少原消息编号");
       return;
@@ -477,12 +528,17 @@
     for (var i = 0; i < marks.length; i++) {
       var prior = marks[i];
       if (prior.owner === context.owner && prior.session === context.session &&
-          prior.id === context.id && prior.local === context.local) return prior.shown;
+          ((context.id && prior.id === context.id) || (context.token && prior.token === context.token))) {
+        context.mark = prior;
+        return prior.shown;
+      }
     }
     var date = new Date(context.created);
     var clock = ("0" + date.getHours()).slice(-2) + ":" + ("0" + date.getMinutes()).slice(-2);
     var m = { id: context.id, local: context.local, owner: context.owner,
+      sent: context.sent, token: context.token, recipient: context.peer || (/@chatroom$/.test(context.session) ? "" : context.owner),
       session: context.session, clock: clock, shown: false };
+    context.mark = m;
     marks.push(m);
     if (marks.length > 128) marks.shift();
     reportMark("初查 " + refreshMarks(m, false));
@@ -494,6 +550,7 @@
   function clearMarks() {
     var tables = [];
     marks = [];
+    originalKeys = new WeakMap();
     lastStatus = "";
     labels.forEach(function (v) {
       try {
@@ -562,7 +619,8 @@
       if (!retry) {
         var found = false;
         try { found = remember(context); } catch (_) { once("markError", "撤回提示 标记暂不可用"); }
-        if (!found) showBanner();
+        if (found) removeBanner();
+        else showBanner();
       }
       if (!cfg.revokeLocalNotice) return;
       if (!context.session) { info("撤回提示 未识别会话，跳过写入"); return; }
@@ -591,23 +649,51 @@
       // 仅去掉撤回文案，不丢弃排在文案之后的 session 和 newmsgid。
       var header = xml.replace(/<replacemsg\b[^>]*>[\s\S]*?<\/replacemsg\s*>/ig, "");
       var me = account(), to = sessionId(get(wrap, "m_nsToUsr"));
-      var session = sessionId(chat) || sessionId(field(header, "session"));
+      var source = origin && (get(origin, "messageWrap") || origin);
+      var r = routeOf(source);
+      var session = sessionId(chat) || sessionId(get(chat, "m_nsUsrName")) ||
+        sessionId(field(header, "session"));
+      if (r.room && r.room !== me && !/@chatroom$/.test(session)) session = r.room;
       if (!session || session === me) {
-        var candidates = [sessionId(get(origin, "m_nsFromUsr")), sessionId(get(origin, "m_nsToUsr")),
-          sessionId(get(wrap, "m_nsFromUsr")), to];
+        var candidates = [r.from, r.to, sessionId(get(wrap, "m_nsFromUsr")), to];
         session = candidates.filter(function (v) { return /@chatroom$/.test(v); })[0] ||
           candidates.filter(function (v) { return v && v !== me; })[0] || "";
       }
-      var id = digits(field(header, "newmsgid")) || serverId(origin, get(origin, "m_n64MesSvrID"));
-      var local = !id && me ? digits(get(origin, "m_uiMesLocalID")) : "";
-      var exact = id || local;
-      var key = me + "/" + session + "/" + (id || (local ? "L" + local : "?"));
+      // 只采用原消息的本地编号。撤回通知本身有另一个编号。
+      var id = serverId(source, serverField(source)) || digits(field(header, "newmsgid"));
+      var local = digits(get(source, "m_uiMesLocalID")), sent = digits(get(source, "m_uiCreateTime"));
+      var recipient = r.to && r.to !== session && r.from === session ? r.to : "";
+      var owner = me || recipient;
+      var token = objectKey(source, true);
+      var exact = id || local || token;
+      var key = owner + "/" + session + "/" + (id || (local ? "L" + local : token ? "O" + token : "?"));
       var now = Date.now();
       recentTips = recentTips.filter(function (t) { return t.until > now; });
-      if (recentTips.some(function (t) { return t.key === key; })) return;
-      // 先去重，再异步排队。只保留路由所需的字符串，不跨回调保存原始消息。
-      var context = { key: key, id: id, local: local, session: session, owner: me, generation: noticeGeneration,
-        recipient: me || (to !== session ? to : ""), time: Math.floor(now / 1000),
+      if (cfg.diagnostics) info("撤回提示 线索 " + JSON.stringify({
+        origin: !!source, session: !!session, server: !!id, local: !!local, owner: !!owner
+      }));
+      var previous = recentTips.filter(function (t) { return t.key === key; })[0];
+      if (previous) {
+        // 同一条消息的后续回调可能才有原消息对象。只按完整键补充，不按时间拼接。
+        if (token && (!previous.token || (local && !previous.local))) {
+          previous.token = token;
+          previous.local = local || previous.local;
+          previous.sent = sent || previous.sent;
+          previous.peer = recipient || previous.peer;
+          if (previous.mark) {
+            var mark = previous.mark;
+            mark.token = token;
+            mark.local = previous.local;
+            mark.sent = previous.sent;
+            mark.recipient = previous.peer || mark.recipient;
+            later(0.12, function () { recheck(mark, previous.generation); });
+          }
+        }
+        return;
+      }
+      var context = { key: key, id: id, local: local, token: token, sent: sent, peer: recipient,
+        session: session, owner: owner, generation: noticeGeneration,
+        recipient: owner || (to !== session ? to : ""), time: Math.floor(now / 1000),
         created: now, until: now + (exact ? 60000 : 1000) };
       recentTips.push(context);
       if (recentTips.length > 64) recentTips.shift();
@@ -744,7 +830,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.6 / 微信 8.0.81");
+  info("2.8.0-jinsb.7 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

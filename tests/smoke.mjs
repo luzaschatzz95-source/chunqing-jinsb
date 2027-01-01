@@ -486,3 +486,74 @@ fire(3);
 assert.equal(jobs.length,0);
 assert.doesNotMatch(altLayout.logs.join(' '),/privateChat|account|900719925474099|测试用户/);
 console.log('PASS: alternate content, visible rows, nested models, delayed redraw and anonymous diagnostic counts');
+
+// A short notification can be followed by an original-message callback.
+// Account lookup, XML, and exact server ID may each be unavailable.
+const followup='MessageRevokeMgr addRevokeWrap:toChat:originMsgWrap:';
+const noAccount={...inlineUI,MMContext:obj({})};
+const peerWrap=(local,to='recipientA',sent=555,from='privateChat')=>obj({
+  m_uiMesLocalID:local,m_uiCreateTime:sent,m_nsFromUsr:from,m_nsToUsr:to
+});
+const peer=rowFixture(peerWrap(710)), adjacent=rowFixture(peerWrap(711));
+const otherUser=rowFixture(peerWrap(710,'recipientB')), otherTime=rowFixture(peerWrap(710,'recipientA',557));
+const peerRows=[peer,adjacent,otherUser,otherTime];
+const rowViews=name=>name==='ChatTableViewCell'?peerRows.map(x=>x.row):[];
+const multiPass=setup({}, {classes:noAccount,later,views:rowViews});
+multiPass.invoke(revoke,null,[xml]);
+multiPass.invoke('MessageBatchRevokeMgr onRevokeMsg:',null,[xml]);
+fire(.12);
+assert.ok(peerRows.every(x=>!x.label()));
+multiPass.invoke(followup,null,[xml,obj({m_nsUsrName:'privateChat'}),peerWrap(710)]);
+fire(.12);fire(.55);
+assert.ok(peer.label());
+assert.ok(peerRows.slice(1).every(x=>!x.label()));
+assert.match(multiPass.logs.join(' '),/"via":"local"/);
+multiPass.switchOn(false);
+assert.ok(!peer.label());
+const direct=setup({diagnostics:true}, {classes:noAccount,later,views:rowViews});
+peer.message=obj({});
+adjacent.message=obj({});
+direct.invoke(followup,null,[xml,null,peer.message]);
+fire(.12);fire(.55);
+assert.ok(peer.label() && !adjacent.label());
+assert.match(direct.logs.join(' '),/"via":"object"/);
+direct.switchOn(false);
+peer.message=peerWrap(710,'account');
+const enriched=setup({}, {classes:inlineUI,later,views:rowViews});
+enriched.invoke(revoke,null,[msg]);
+fire(.12);
+assert.ok(!peer.label());
+enriched.invoke(followup,null,[msg,'privateChat',peerWrap(710,'account')]);
+fire(.12);fire(.55);
+assert.ok(peer.label());
+assert.match(enriched.logs.join(' '),/"via":"local"/);
+peer.message=incoming(id2,'privateChat','account',710);
+enriched.invoke(rowLayout,null,[],peer.row);
+assert.ok(!peer.label(),'a contradictory server ID must veto a local match');
+assert.equal(jobs.length,0);
+for (const x of [multiPass,direct,enriched]) assert.doesNotMatch(x.logs.join(' '),/recipientA|privateChat|900719925474099|测试用户/);
+console.log('PASS: missing account, follow-up metadata, original identity, contradictory IDs and time collisions');
+
+enriched.switchOn(false);
+const idVariants=setup({}, {classes:inlineUI,later,views:rowViews});
+function alternate(field, id) {
+  return obj({m_nsFromUsr:obj({UTF8String:'privateChat'}),m_nsToUsr:'account',
+    m_n64MesSvrID:0,[field]:Number(id),'valueForKeyPath:':path=>path===field+'.stringValue'?id:null});
+}
+peer.message=alternate('m_ui64MesSvrID',id1);
+adjacent.message=alternate('m_n64SvrID',id2);
+idVariants.invoke(revoke,null,[obj({m_nsText:obj({UTF8String:msg})})]);
+fire(.12);fire(.55);
+assert.ok(peer.label() && !adjacent.label());
+idVariants.invoke(revoke,null,[obj({description:'<session>wrong</session>'+payload('privateChat',id2)})]);
+fire(.12);fire(.55);
+assert.ok(adjacent.label());
+idVariants.switchOn(false);
+const laterSource=setup({}, {classes:inlineUI,later,views:rowViews});
+laterSource.invoke(followup,null,[xml,'privateChat',alternate('m_ui64MesSvrID',id2)]);
+fire(.12);fire(.55);
+assert.ok(adjacent.label() && !peer.label());
+assert.match(laterSource.logs.join(' '),/"via":"server"/);
+assert.equal(jobs.length,0);
+for(const x of [idVariants,laterSource])assert.doesNotMatch(x.logs.join(' '),/wrong|privateChat|900719925474099|测试用户/);
+console.log('PASS: alternative exact server IDs, wrapped strings and scoped recall XML');

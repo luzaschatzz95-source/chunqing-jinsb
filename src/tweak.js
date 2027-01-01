@@ -519,7 +519,37 @@
     if (m.shown) removeBanner();
     if (cfg.diagnostics && !m.shown && !cfg.revokeBanner) showBanner("未定位到原消息行");
   }
+  // 仅为界面标记恢复会话。完整编号须对应唯一的可见收件行。
+  function visibleSession(context) {
+    if (!context.id || typeof views !== "function") return "";
+    var matches = [], me = account() || context.owner;
+    function inspect(cell, row) {
+      var source = resolveCell(cell, row, get(row, "contentView") || cell);
+      if (!source) return;
+      var wrap = source.wrap;
+      if (serverId(wrap, serverField(wrap)) !== context.id) return;
+      var route = routeOf(wrap);
+      var own = me && (route.from === me || sessionId(get(wrap, "m_nsRealChatUsr")) === me);
+      var wrongAccount = me && route.to && route.to !== me && route.to !== route.room;
+      matches.push(own || wrongAccount ? "" : route.room);
+    }
+    try {
+      var rows = views("ChatTableViewCell");
+      rows.forEach(function (row) { inspect(get(row, "cellView"), row); });
+      if (!rows.length) views("BaseMessageCellView").forEach(function (cell) {
+        inspect(cell, ancestor(cell, "ChatTableViewCell"));
+      });
+    } catch (_) { return ""; }
+    return matches.length === 1 ? matches[0] : "";
+  }
   function remember(context) {
+    if (!context.session && context.id) {
+      var room = visibleSession(context);
+      if (room) {
+        info("撤回提示 完整编号唯一匹配可见行");
+        context = Object.assign({}, context, { session: room });
+      }
+    }
     if (!context.token && (!context.session || (!context.id && !context.local))) {
       reportMark(!context.session ? "缺少会话" : "缺少原消息编号");
       if (cfg.diagnostics && !cfg.revokeBanner) showBanner(!context.session ? "未识别会话" : "缺少原消息编号");
@@ -623,7 +653,7 @@
         else showBanner();
       }
       if (!cfg.revokeLocalNotice) return;
-      if (!context.session) { info("撤回提示 未识别会话，跳过写入"); return; }
+      if (!context.session) { info("撤回提示 通知缺少会话，跳过额外灰字写入"); return; }
       var writer = localWriter();
       if (!writer && !retry) {
         later(0.65, function () { deliver(context, true); });
@@ -661,6 +691,12 @@
       }
       // 只采用原消息的本地编号。撤回通知本身有另一个编号。
       var id = serverId(source, serverField(source)) || digits(field(header, "newmsgid"));
+      // 有些通知已转换为字段字典。只读取明确指向原消息的编号。
+      if (!id && wrap && typeof wrap === "object") {
+        var data = get(wrap, "revokemsg") || wrap;
+        var originalId = get(data, "newmsgid") || get(data, "newMsgId");
+        id = digits(originalId) || digits(textValue(originalId));
+      }
       var local = digits(get(source, "m_uiMesLocalID")), sent = digits(get(source, "m_uiCreateTime"));
       var recipient = r.to && r.to !== session && r.from === session ? r.to : "";
       var owner = me || recipient;
@@ -669,8 +705,8 @@
       var key = owner + "/" + session + "/" + (id || (local ? "L" + local : token ? "O" + token : "?"));
       var now = Date.now();
       recentTips = recentTips.filter(function (t) { return t.until > now; });
-      if (cfg.diagnostics) info("撤回提示 线索 " + JSON.stringify({
-        origin: !!source, session: !!session, server: !!id, local: !!local, owner: !!owner
+      if (cfg.diagnostics || !session || !exact) info("撤回提示 线索 " + JSON.stringify({
+        xml: !!xml, origin: !!source, session: !!session, server: !!id, local: !!local, owner: !!owner
       }));
       var previous = recentTips.filter(function (t) { return t.key === key; })[0];
       if (previous) {
@@ -830,7 +866,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.7 / 微信 8.0.81");
+  info("2.8.0-jinsb.8 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

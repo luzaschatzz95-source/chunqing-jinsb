@@ -5,13 +5,13 @@
     {
       "id": "com.chunqing.jinsb",
       "name": "纯情の助手（jinsb 移植）",
-      "version": "2.8.0-jinsb.7",
+      "version": "2.8.0-jinsb.8",
       "author": "cpdd18（原插件）；jinsb 移植版",
-      "description": "微信 8.0.81 · 修正原消息编号缺失时的撤回标记，支持后续消息行信息补全及本地编号核对。",
+      "description": "微信 8.0.81 · 撤回通知缺少会话时，按完整消息编号查找唯一可见行。",
       "section": "微信增强",
       "app": "com.tencent.xin",
-      "file": "packages/com.chunqing.jinsb-2.8.0-jinsb.7.json",
-      "sha256": "c83dac0451b59c2fe6076bec140aa256589a58653eff209a5108739dabfda755"
+      "file": "packages/com.chunqing.jinsb-2.8.0-jinsb.8.json",
+      "sha256": "11e1b8255260c215b1f542a630033fceb15bd92f3355d7bd3ab458a3e9ae4a33"
     }
   ]
 }

@@ -44,8 +44,11 @@
   function get(obj, sel) {
     if (obj && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, sel) &&
         typeof obj[sel] !== "function") return obj[sel];
-    if (!supports(obj, sel)) return undefined;
-    try { return obj.call(sel); } catch (_) { return undefined; }
+    if (!obj || typeof obj.call !== "function") return undefined;
+    if (supports(obj, sel) || !supports(obj, "respondsToSelector:")) {
+      try { return obj.call(sel); } catch (_) { return undefined; }
+    }
+    return undefined;
   }
   function register(key, name, sel, handler, constant) {
     entries.push({ key: key, name: name, sel: sel, handler: handler,
@@ -804,7 +807,7 @@
       ["description", "m_nsContent", "msgContent", "content", "revokemsg", "session", "newmsgid", "originMsgWrap", "msgWrap"].forEach(function (k) {
         try {
           var v = value.call(k);
-          if (v !== undefined) direct.push(k);
+          if (v !== undefined) direct.push(k + ":" + (v === null ? "null" : typeof v));
         } catch (e) {
           if (k === "m_nsContent") out.err = String(e).slice(0, 80);
         }
@@ -966,7 +969,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.12 / 微信 8.0.81");
+  info("2.8.0-jinsb.13 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

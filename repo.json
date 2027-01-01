@@ -5,13 +5,13 @@
     {
       "id": "com.chunqing.jinsb",
       "name": "纯情の助手（jinsb 移植）",
-      "version": "2.8.0-jinsb.12",
+      "version": "2.8.0-jinsb.13",
       "author": "cpdd18（原插件）；jinsb 移植版",
       "description": "微信 8.0.81 · 支持数组/字典/数据格式撤回参数解析并完善参数结构诊断。",
       "section": "微信增强",
       "app": "com.tencent.xin",
-      "file": "packages/com.chunqing.jinsb-2.8.0-jinsb.12.json",
-      "sha256": "3f5859a24abe4b4f69c684012392d7b32568f6c4750f3555d20b9547dce6d349"
+      "file": "packages/com.chunqing.jinsb-2.8.0-jinsb.13.json",
+      "sha256": "fde8fa075cbd6c165ad3fc3b6222e922244640cf4c465bfb7b6c536b918074db"
     }
   ]
 }

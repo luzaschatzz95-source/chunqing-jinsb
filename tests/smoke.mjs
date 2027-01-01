@@ -37,6 +37,7 @@ function setup(override = {}, options = {}) {
     },
     every(sec, fn) { timers.set(sec, fn); return () => timers.delete(sec); }
   };
+  if (options.later) api.after = options.later;
   if (options.noAlways) delete api.always;
   runInNewContext(pkg.script, api, {timeout: 2000});
   return { logs, hooks, fixed, timers, switchOn,
@@ -182,7 +183,7 @@ assert.equal(tip.fields.ToUsr,'account');
 assert.equal(tip.fields.Status,4);
 assert.equal(tip.fields.Content,'已拦截一条撤回，原消息已保留');
 assert.ok(tip.fields.CreateTime > 0);
-assert.equal(fix,false);
+assert.equal(fix,true);
 assert.equal(alert,false);
 notify.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],manager);
 notify.invoke('MessageRevokeMgr addRevokeWrap:toChat:originMsgWrap:',null,[msg,'privateChat']);
@@ -214,3 +215,96 @@ assert.doesNotMatch(fault.logs.join(' '),/privateChat/);
 assert.equal(fault.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],manager).calls,0);
 assert.equal(tips.length,5);
 console.log('PASS: local recall notices, preferences, duplicate callbacks, 64-bit IDs, groups, fallback and failures');
+
+// Resident-style delayed handlers. Verify local-only dispatch and UI lifetimes independently.
+const jobs = [];
+const later = (sec, fn) => jobs.push({sec,fn});
+function fire(sec) {
+  const i = jobs.findIndex(job=>job.sec===sec);
+  assert.notEqual(i,-1,'missing timer ' + sec);
+  jobs.splice(i,1)[0].fn();
+}
+const emitted = [], banners = [];
+let signedIn = 'account';
+const windowMock = obj({
+  bounds:[0,0,393,852], safeAreaInsets:[56,0,34,0],
+  'addSubview:': label=>banners.push(label)
+});
+const ui = {
+  ...tipClasses,
+  MMContext:obj({currentUserName:()=>signedIn}),
+  UIApplication:obj({sharedApplication:obj({applicationState:0,keyWindow:windowMock})}),
+  UIColor:obj({whiteColor:'white','colorWithWhite:alpha:':()=> 'dark'}),
+  UILabel:obj({alloc:()=>obj({'initWithFrame:':frame=>{
+    const label={frame};
+    return Object.assign(label,obj({'setText:':v=>label.text=v,'setTextAlignment:':()=>{},
+      'setUserInteractionEnabled:':()=>{},'setTextColor:':()=>{},'setBackgroundColor:':()=>{},
+      removeFromSuperview:()=>{label.removed=true;}
+    }));
+  }})})
+};
+const dual = obj({[add2]:(...args)=>emitted.push(args),[add4]:(...args)=>emitted.push(args)});
+const resident = setup({}, {classes:ui, later});
+const late = '<revokemsg><replacemsg><![CDATA[<session>wrong</session>]]></replacemsg><session>group@chatroom</session><newmsgid>99</newmsgid></revokemsg>';
+resident.invoke(revoke,null,[late]);
+resident.invoke(revoke,null,[late]);
+assert.equal(jobs.length,1);
+assert.equal(emitted.length,0);
+fire(0.12);
+assert.equal(banners.length,1);
+assert.equal(banners[0].text,'已拦截一条撤回');
+const secondPath = 'CMessageMgr AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:';
+assert.equal(resident.invoke(secondPath,null,['group@chatroom',{},true],dual).calls,1);
+fire(0.65);
+assert.equal(emitted.length,1);
+assert.equal(emitted[0].length,2);
+assert.equal(emitted[0][0],'group@chatroom');
+assert.equal(emitted[0][1].fields.ToUsr,'account');
+fire(3);
+assert.equal(banners[0].removed,true);
+resident.invoke(revoke,null,[msg]);
+resident.change({revokeNotice:false});
+resident.change({revokeNotice:true});
+fire(0.12);
+assert.equal(emitted.length,1);
+resident.change({revokeBanner:false});
+resident.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],dual);
+fire(0.12);
+assert.equal(emitted.length,2);
+assert.equal(banners.length,1);
+resident.invoke(revoke,null,[payload('privateChat',id2)]);
+signedIn = 'another';
+fire(0.12);
+assert.equal(emitted.length,2);
+signedIn = 'account';
+const fallback = setup({}, {classes:ui, later});
+fallback.invoke(revoke,null,[msg]);
+fire(0.12);
+fire(0.65);
+assert.equal(banners.length,2);
+assert.match(fallback.logs.join('\n'),/消息管理器不可用/);
+fallback.switchOn(false);
+assert.equal(banners[1].removed,true);
+fire(3);
+assert.equal(jobs.length,0);
+assert.doesNotMatch(resident.logs.join(' '),/group@chatroom|privateChat|account|wrong|900719925474099/);
+console.log('PASS: deferred local delivery, updated service, gray notice, cancellation, account switch and banner cleanup');
+
+const localFive = add4 + 'Unique:';
+const altFields = {};
+const minimal = obj(Object.fromEntries(['MessageType','FromUsr','ToUsr','Content','CreateTime'].map(k=>
+  ['setM_'+(['MessageType','CreateTime'].includes(k)?'ui':'ns')+k+':',v=>{altFields[k]=v;}])));
+const plain = setup({revokeBanner:false},{classes:{CMessageWrap:obj({alloc:()=>obj({
+  init:()=>minimal,'setM_uiMessageType:':()=>{}
+})})},later});
+const writes = [];
+const fiveManager = obj({[localFive]:(...args)=>{writes.push(args);}});
+plain.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],fiveManager);
+fire(0.12);
+assert.equal(altFields.MessageType,10000);
+assert.equal(altFields.FromUsr,'privateChat');
+assert.equal(altFields.Content,tip.fields.Content);
+assert.equal(writes.length,1);
+assert.deepEqual(writes[0].slice(2),[true,false,false]);
+assert.equal(jobs.length,0);
+console.log('PASS: secondary initializer, optional status setter and five-argument local writer');

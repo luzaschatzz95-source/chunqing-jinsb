@@ -5,13 +5,13 @@
     {
       "id": "com.chunqing.jinsb",
       "name": "纯情の助手（jinsb 移植）",
-      "version": "2.8.0-jinsb.3",
+      "version": "2.8.0-jinsb.4",
       "author": "cpdd18（原插件）；jinsb 移植版",
-      "description": "微信 8.0.81 · 防撤回新增本机聊天灰字提示，可单独关闭。另含隐藏输入状态、多选上限、转发选择、扫码后置与部分去广告。",
+      "description": "微信 8.0.81 · 调整 jinsb 2.6.0 常驻模式下的防撤回灰字提示，增加可关闭的前台浮条。保留原有功能。",
       "section": "微信增强",
       "app": "com.tencent.xin",
-      "file": "packages/com.chunqing.jinsb-2.8.0-jinsb.3.json",
-      "sha256": "c34cee94843a40d27358b88ea54eb516bd0b2ec4f8e82cd17dc07c6352d5a8c3"
+      "file": "packages/com.chunqing.jinsb-2.8.0-jinsb.4.json",
+      "sha256": "2e5cb22b2b89063bb538f383a243451ecf31b0704ba41cfc0330faa418648a83"
     }
   ]
 }

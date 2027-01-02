@@ -11,7 +11,9 @@
       "section": "微信增强",
       "app": "com.tencent.xin",
       "file": "packages/com.chunqing.jinsb-2.8.0-jinsb.19.json",
-      "sha256": "94eafcc9ca96f1835d6b0eb33ca67f3017bde35a437ee52a803e6616dfe34741"
+      "sha256": "94eafcc9ca96f1835d6b0eb33ca67f3017bde35a437ee52a803e6616dfe34741",
+      "icon": "icon.png"
     }
-  ]
+  ],
+  "icon": "icon.png"
 }

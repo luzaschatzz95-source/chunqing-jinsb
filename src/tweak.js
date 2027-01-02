@@ -720,7 +720,9 @@
         sessionId(get(data, "chatName"));
       if (r.room && r.room !== me && !/@chatroom$/.test(session)) session = r.room;
       if (!session || session === me) {
-        var candidates = [r.from, r.to, sessionId(get(wrap, "m_nsFromUsr")), to,
+        var direct = sessionId(get(wrap, "GetChatName"));
+        if (!direct || direct === me) direct = sessionId(get(wrap, "m_fromChatUserName"));
+        var candidates = [direct, r.from, r.to, sessionId(get(wrap, "m_nsFromUsr")), to,
           sessionId(get(data, "fromusr")), sessionId(get(data, "fromUser")), sessionId(get(data, "toUser"))];
         session = candidates.filter(function (v) { return /@chatroom$/.test(v); })[0] ||
           candidates.filter(function (v) { return v && v !== me; })[0] || "";
@@ -969,7 +971,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.13 / 微信 8.0.81");
+  info("2.8.0-jinsb.14 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

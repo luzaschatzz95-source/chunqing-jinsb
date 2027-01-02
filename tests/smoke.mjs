@@ -222,12 +222,13 @@ assert.equal(tips.length,6);
 dictNotify.invoke(revoke,null,[[{unknownField:1}]]);
 assert.ok(dictNotify.logs.some(s => s.includes('撤回提示 参数结构') && s.includes('"type":"array"')));
 assert.equal(tips[3].length,2);
+const beforeFault = tips.length;
 const fault = setup({revokeLocalNotice:true}, {classes:tipClasses});
 const broken = obj({[add4]:()=>{throw Error('privateChat');}});
 assert.equal(fault.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],broken).calls,0);
 assert.doesNotMatch(fault.logs.join(' '),/privateChat/);
 assert.equal(fault.invoke(asyncMsg,null,['privateChat',wrap(10002,msg)],manager).calls,0);
-assert.equal(tips.length,5);
+assert.equal(tips.length,beforeFault+1);
 console.log('PASS: local recall notices, preferences, duplicate callbacks, 64-bit IDs, groups, fallback and failures');
 
 // Resident-style delayed handlers. Verify local-only dispatch and UI lifetimes independently.
@@ -599,3 +600,17 @@ assert.equal(probe.invoke(revoke, null, [obj({description:'<RevokeProbe: 0x1> se
 assert.match(probe.logs.join(' '), /参数结构 .*"class":"RevokeProbe".*"fields":\["session"\]/);
 assert.doesNotMatch(probe.logs.join(' '), /secret/);
 console.log('PASS: unreadable recall argument shape without values');
+
+const chats = [];
+const writer14 = obj({[add2]:chat=>chats.push(chat)});
+const notice14 = setup({revokeLocalNotice:true},{classes:tipClasses});
+notice14.invoke(asyncMsg,null,['privateChat',wrap(1,'hello')],writer14);
+notice14.invoke(revoke,null,[obj({GetChatName:'roomA'})]);
+notice14.invoke(revoke,null,[obj({GetChatName:'account',m_fromChatUserName:'roomB'})]);
+notice14.invoke(revoke,null,[obj({m_nsContent:payload('roomC','123'),GetChatName:'wrong'})]);
+assert.deepEqual(chats,['roomA','roomB','roomC']);
+assert.doesNotMatch(notice14.logs.join(' '),/roomA|roomB|roomC/);
+ambiguous.invoke(revoke,null,[obj({m_nsContent:onlyId,GetChatName:'privateChat'})]);
+fire(.12);fire(.55);
+assert.ok(peer.label() && !otherUser.label());
+console.log('PASS: notification chat fields, explicit session priority and ambiguous rows');

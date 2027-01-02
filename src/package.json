@@ -1,9 +1,9 @@
 {
   "id": "com.chunqing.jinsb",
   "name": "纯情の助手（jinsb 移植）",
-  "version": "2.8.0-jinsb.15",
+  "version": "2.8.0-jinsb.16",
   "author": "cpdd18（原插件）；jinsb 移植版",
-  "description": "微信 8.0.81 · 改用 jinsb 宿主引擎运行防撤回，确保完整读取撤回参数。",
+  "description": "微信 8.0.81 · 精简脚本体积，撤回消息头像变淡（持久化）且不卡顿。",
   "section": "微信增强",
   "app": "com.tencent.xin",
   "prefs": [
@@ -15,7 +15,7 @@
     },
     {
       "key": "revokeNotice",
-      "title": "在原消息下方标记撤回时间（本次运行）",
+      "title": "撤回消息头像变淡（重启微信仍保留）",
       "kind": "switch",
       "default": true
     },

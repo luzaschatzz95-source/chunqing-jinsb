@@ -219,8 +219,15 @@ assert.equal(dictNotify.invoke(batchRevoke,null,[[{revokemsg:{session:'privateCh
 assert.equal(tips.length,6);
 assert.equal(dictNotify.invoke(batchRevoke,null,[[{revokemsg:{session:'privateChat',newmsgid:'9007199254740997',replacemsg:'你撤回了一条消息'}}]]).calls,1);
 assert.equal(tips.length,6);
-dictNotify.invoke(revoke,null,[[{unknownField:1}]]);
-assert.ok(dictNotify.logs.some(s => s.includes('撤回提示 参数结构') && s.includes('"type":"array"')));
+let alpha = 1;
+const avatar = obj({'setAlpha:': v => { alpha = v; }});
+const msgWrap = obj({m_nsFromUsr:'privateChat',m_nsToUsr:'account',m_n64MesSvrID:'9007199254740996'});
+const cell = obj({getHeadImageView:avatar, getMessageWrap:msgWrap});
+const row = obj({cellView:cell, contentView:obj({subviews:[]})});
+dictNotify.invoke('ChatTableViewCell layoutSubviews', null, [], row);
+assert.equal(alpha, 0.38);
+dictNotify.invoke('ChatTableViewCell prepareForReuse', null, [], row);
+assert.equal(alpha, 1);
 assert.equal(tips[3].length,2);
 const beforeFault = tips.length;
 const fault = setup({revokeLocalNotice:true}, {classes:tipClasses});

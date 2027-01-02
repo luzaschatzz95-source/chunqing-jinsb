@@ -2,6 +2,7 @@
 // 对照微信 8.0.81 日志。只通过 jinsb 公开的脚本接口工作。
 (function () {
   "use strict";
+  if (typeof __memory !== "undefined") throw new Error("anti-revoke needs jinsb host engine");
 
   var cfg = {}, entries = [], seen = {}, counts = {};
   var stopRetry = null, stopReport = null, active = true;
@@ -636,7 +637,18 @@
       var win = get(app, "keyWindow");
       if (!win) {
         var windows = get(app, "windows");
-        if (Array.isArray(windows)) win = windows.filter(function (w) { return get(w, "isKeyWindow"); })[0];
+        if (Array.isArray(windows)) win = windows.filter(function (w) { return get(w, "isKeyWindow"); })[0] || windows[0];
+      }
+      if (!win) {
+        var scenes = get(app, "connectedScenes");
+        var list = scenes && get(scenes, "allObjects");
+        if (Array.isArray(list)) {
+          for (var i = 0; i < list.length && !win; i++) {
+            var sw = get(list[i], "windows");
+            if (Array.isArray(sw) && sw.length)
+              win = sw.filter(function (w) { return get(w, "isKeyWindow"); })[0] || sw[0];
+          }
+        }
       }
       var bounds = get(win, "bounds"), safe = get(win, "safeAreaInsets");
       if (!Array.isArray(bounds) || bounds[2] < 180) return;
@@ -971,7 +983,7 @@
     return orig();
   });
 
-  info("2.8.0-jinsb.14 / 微信 8.0.81");
+  info("2.8.0-jinsb.15 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) {
     active = !!on;

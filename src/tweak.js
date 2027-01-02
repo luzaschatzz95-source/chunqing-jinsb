@@ -3,25 +3,29 @@
   "use strict";
   if (typeof __memory !== "undefined") throw new Error("anti-revoke needs jinsb host engine");
 
-  var cfg = {}, entries = [], seen = {}, counts = {}, active = true, stopRetry = null, stopReport = null;
-  var keys = ["antiRevoke", "revokeNotice", "revokeBanner", "revokeLocalNotice", "hideTypingState",
-    "multiSelectLimit", "forwardLimit", "scanRearCameraEnabled", "adBlockEnabled",
-    "ads.timeline", "ads.mini", "ads.list", "ads.article", "diagnostics"];
+  var cfg = {}, strCfg = {}, entries = [], seen = {}, counts = {}, active = true, stopRetry = null, stopReport = null;
+  var boolKeys = ["antiRevoke", "revokeNotice", "revokeInlineRed", "revokeBanner", "revokeLocalNotice",
+    "openColorPicker", "hideTypingState", "multiSelectLimit", "forwardLimit", "scanRearCameraEnabled",
+    "adBlockEnabled", "ads.timeline", "ads.mini", "ads.list", "ads.article", "diagnostics"];
+  var textKeys = ["revokeTipText", "revokeTipColor"];
   var info = function (s) { log("[chunqing] " + s); };
   var once = function (k, m) { if (!seen[k]) { seen[k] = true; info(m); } };
   var tick = function (k) { counts[k] = (counts[k] || 0) + 1; once("hit:" + k, "首次触发 " + k); };
 
   function enabled(k) {
-    if ((k === "revokeBanner" || k === "revokeLocalNotice") && !enabled("revokeNotice")) return false;
-    if (k === "revokeNotice" && !cfg.antiRevoke) return false;
+    if ((k === "revokeBanner" || k === "revokeLocalNotice" || k === "revokeNotice" || k === "revokeInlineRed") && !cfg.antiRevoke) return false;
+    if (k === "visualMarks") return active && cfg.antiRevoke && (cfg.revokeNotice || cfg.revokeInlineRed);
     return active && cfg[k] && (k.indexOf("ads.") !== 0 || cfg.adBlockEnabled);
   }
   function readPrefs() {
-    var next = {};
-    keys.forEach(function (k) {
+    var next = {}, nextStr = {};
+    boolKeys.forEach(function (k) {
       try { var v = pref(k); next[k] = v === true || v === 1 || v === "1"; } catch (_) { next[k] = false; }
     });
-    cfg = next;
+    textKeys.forEach(function (k) {
+      try { var v = pref(k); nextStr[k] = v != null ? String(v) : ""; } catch (_) { nextStr[k] = ""; }
+    });
+    cfg = next; strCfg = nextStr;
   }
   function supports(obj, sel) {
     try { return !!obj && !!obj.call("respondsToSelector:", sel); } catch (_) { return false; }
@@ -71,9 +75,11 @@
   }
   function sync() {
     readPrefs();
-    if (!enabled("revokeNotice")) clearNotices();
+    if (!enabled("visualMarks")) clearMarksOnly();
+    if (!enabled("revokeLocalNotice") && !enabled("visualMarks")) clearNotices();
     else if (!cfg.revokeBanner) removeBanner();
-    info("已启用 " + keys.filter(enabled).join(","));
+    if (cfg.openColorPicker) launchColorPicker();
+    info("已启用 " + boolKeys.filter(enabled).join(","));
     update(false);
     if (cfg.diagnostics && !stopReport) stopReport = every(30, function () { if (active) info("累计触发 " + JSON.stringify(counts)); });
     else if (!cfg.diagnostics && stopReport) { stopReport(); stopReport = null; }
@@ -103,9 +109,85 @@
     return re.test(textValue(get(data, "replacemsg") || get(data, "replaceMsg")));
   }
 
+  // 颜色解析与系统原生调色器
+  var colorMap = { "红": "#FF3B30", "红色": "#FF3B30", "橙": "#FF9500", "橙色": "#FF9500",
+    "黄": "#FFCC00", "黄色": "#FFCC00", "绿": "#34C759", "绿色": "#34C759", "青": "#32ADE6",
+    "青色": "#32ADE6", "蓝": "#007AFF", "蓝色": "#007AFF", "紫": "#AF52DE", "紫色": "#AF52DE",
+    "粉": "#FF2D55", "粉色": "#FF2D55", "黑": "#000000", "黑色": "#000000", "白": "#FFFFFF", "白色": "#FFFFFF" };
+  function normalizeHex(raw) {
+    var s = String(raw || "").trim();
+    if (colorMap[s]) return colorMap[s];
+    var m = /^#?([0-9a-fA-F]{6})$/.exec(s);
+    return m ? "#" + m[1].toUpperCase() : "";
+  }
+  function keyWindow() {
+    var app = get(cls("UIApplication"), "sharedApplication"), win = get(app, "keyWindow");
+    if (!app) return null;
+    if (!win && Array.isArray(get(app, "windows"))) win = get(app, "windows").filter(function (w) { return get(w, "isKeyWindow"); })[0] || get(app, "windows")[0];
+    if (!win && Array.isArray(get(get(app, "connectedScenes"), "allObjects"))) {
+      get(get(app, "connectedScenes"), "allObjects").some(function (sc) {
+        var sw = get(sc, "windows");
+        if (Array.isArray(sw) && sw.length) win = sw.filter(function (w) { return get(w, "isKeyWindow"); })[0] || sw[0];
+        return !!win;
+      });
+    }
+    return win;
+  }
+  var pickerWaiting = false;
+  function launchColorPicker() {
+    if (typeof setPref === "function") try { setPref("openColorPicker", false); } catch (_) {}
+    if (pickerWaiting || typeof every !== "function") return;
+    pickerWaiting = true;
+    var stopWait = null, ticks = 0;
+    function openNow() {
+      var pickerCls = cls("UIColorPickerViewController"), ciCls = cls("CIColor"), win = keyWindow();
+      var root = win && get(win, "rootViewController");
+      if (!pickerCls || !root) return false;
+      while (get(root, "presentedViewController")) root = get(root, "presentedViewController");
+      var picker = pickerCls.call("alloc").call("init");
+      if (supports(picker, "setSupportsAlpha:")) picker.call("setSupportsAlpha:", false);
+      var hex = normalizeHex(strCfg.revokeTipColor);
+      if (hex && cls("UIColor")) {
+        var n = parseInt(hex.slice(1), 16);
+        picker.call("setSelectedColor:", cls("UIColor").call("colorWithRed:green:blue:alpha:",
+          ((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, 1));
+      }
+      root.call("presentViewController:animated:completion:", picker, true, null);
+      var lastHex = hex, stopPoll = null;
+      stopPoll = every(0.4, function () {
+        try {
+          var col = get(picker, "selectedColor");
+          if (col && ciCls) {
+            var ci = ciCls.call("alloc").call("initWithColor:", col);
+            if (ci) {
+              var to2 = function (v) { var x = Math.max(0, Math.min(255, Math.round(Number(v) * 255))); return ("0" + x.toString(16)).slice(-2); };
+              lastHex = ("#" + to2(get(ci, "red")) + to2(get(ci, "green")) + to2(get(ci, "blue"))).toUpperCase();
+            }
+          }
+          if (!get(picker, "presentingViewController")) {
+            stopPoll();
+            if (lastHex && typeof setPref === "function") {
+              setPref("revokeTipColor", lastHex);
+              info("已保存提示颜色 " + lastHex);
+            }
+          }
+        } catch (_) { if (stopPoll) stopPoll(); }
+      });
+      return true;
+    }
+    stopWait = every(0.5, function () {
+      if (++ticks > 120) { pickerWaiting = false; stopWait(); return; }
+      var app = get(cls("UIApplication"), "sharedApplication");
+      if (app && Number(get(app, "applicationState")) === 0) {
+        pickerWaiting = false; stopWait();
+        try { openNow(); } catch (_) {}
+      }
+    });
+  }
+
   var messageManager = null, recentTips = [], insertingTip = false, noticeGeneration = 0;
   var local2 = "AddLocalMsg:MsgWrap:", local4 = local2 + "fixTime:NewMsgArriveNotify:", local5 = local4 + "Unique:";
-  var noticeText = "已拦截一条撤回，原消息已保留";
+  var defaultNoticeText = "已拦截一条撤回，原消息已保留";
   function sessionId(v) { var s = textValue(v).trim(); return /^[A-Za-z0-9_.@-]{1,256}$/.test(s) ? s : ""; }
   function field(xml, tag) {
     var m = new RegExp("<" + tag + ">\\s*(?:<!\\[CDATA\\[([^\\]]{1,256})\\]\\]>|([^<>]{1,256}))\\s*</" + tag + ">", "i").exec(xml);
@@ -143,10 +225,17 @@
     else if (init && supports(init, "setM_uiType:")) init.call("setM_uiType:", 10000);
     return init;
   }
+  function buildTipContent() {
+    var text = String(strCfg.revokeTipText || "").trim() || defaultNoticeText;
+    var hex = normalizeHex(strCfg.revokeTipColor);
+    if (!hex) return text;
+    var esc = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return '<_wc_custom_link_ color="' + hex + '" href="">' + esc + "</_wc_custom_link_>";
+  }
   function insertTip(writer, ctx) {
     var tip = newTip();
     if (!tip) return "构造系统消息失败";
-    var pairs = [["setM_nsFromUsr:", ctx.session], ["setM_nsContent:", noticeText], ["setM_uiCreateTime:", ctx.time]];
+    var pairs = [["setM_nsFromUsr:", ctx.session], ["setM_nsContent:", buildTipContent()], ["setM_uiCreateTime:", ctx.time]];
     if (ctx.recipient) pairs.push(["setM_nsToUsr:", ctx.recipient]);
     for (var i = 0; i < pairs.length; i++) {
       if (!supports(tip, pairs[i][0])) return "缺少字段 " + pairs[i][0];
@@ -161,16 +250,18 @@
     return "";
   }
 
-  // 撤回消息头像变淡 + 持久化（仅存会话与编号，不保存正文）
-  var marks = [], markStoreKey = "com.chunqing.jinsb.revokedMarks", dimAlpha = 0.38, dimmedCells = new WeakSet(), dimmedCount = 0;
-  var markIdSet = new Set(), markNumSet = new Set(), markLocalSet = new Set(), markTokenSet = new Set();
+  // 可选的逐行视觉标记（头像变淡 / 红字时间，关闭时不注册滑动钩子）
+  var marks = [], labels = [], markStoreKey = "com.chunqing.jinsb.revokedMarks", dimAlpha = 0.38, badgeTag = 0x43515235;
+  var dimmedCells = new WeakSet(), dimmedCount = 0;
+  var markNumSet = new Set(), markLocalSet = new Set(), markTokenSet = new Set();
   var svrGetter = "", avatarGetter = "", cellWrapGetter = "";
   var originalKeys = new WeakMap(), nextObject = 0, serverFields = ["m_n64MesSvrID", "m_ui64MesSvrID", "m_n64SvrID"];
+
   function rebuildMarkIndex() {
-    markIdSet.clear(); markNumSet.clear(); markLocalSet.clear(); markTokenSet.clear();
+    markNumSet.clear(); markLocalSet.clear(); markTokenSet.clear();
     for (var i = 0; i < marks.length; i++) {
       var m = marks[i];
-      if (m.id) { markIdSet.add(m.id); markNumSet.add(Number(m.id)); }
+      if (m.id) markNumSet.add(Number(m.id));
       if (m.local) markLocalSet.add(m.local);
       if (m.token) markTokenSet.add(m.token);
     }
@@ -217,7 +308,7 @@
       var ud = get(cls("NSUserDefaults"), "standardUserDefaults");
       if (!ud || !supports(ud, "setObject:forKey:")) return;
       var keep = marks.filter(function (m) { return m.session && (m.id || m.local); }).slice(-200).map(function (m) {
-        return { id: m.id, local: m.local, owner: m.owner, sent: m.sent, recipient: m.recipient, session: m.session };
+        return { id: m.id, local: m.local, owner: m.owner, sent: m.sent, recipient: m.recipient, session: m.session, clock: m.clock };
       });
       ud.call("setObject:forKey:", JSON.stringify(keep), markStoreKey);
     } catch (_) {}
@@ -278,13 +369,6 @@
     }
     return null;
   }
-  function ancestor(view, name) {
-    var type = cls(name);
-    for (var i = 0; type && view && i < 12; i++, view = get(view, "superview")) {
-      if (supports(view, "isKindOfClass:") && view.call("isKindOfClass:", type)) return view;
-    }
-    return null;
-  }
   function dimAvatar(cell, faded) {
     if (!cell) return false;
     if (!faded && !dimmedCells.has(cell)) return false;
@@ -301,29 +385,59 @@
     else if (dimmedCells.delete(cell)) dimmedCount--;
     return true;
   }
+  function detachBadge(canvas) {
+    var old = canvas && labels.length ? fastGet(canvas, "viewWithTag:", badgeTag) : null;
+    if (!old) return;
+    try { old.call("removeFromSuperview"); } catch (_) {}
+    labels = labels.filter(function (v) { return v !== old; });
+  }
+  function placeBadge(canvas, m) {
+    var b = fastGet(canvas, "bounds");
+    if (!Array.isArray(b) || b[2] < 80 || b[3] < 20) return;
+    var old = labels.length ? canvas.call("viewWithTag:", badgeTag) : null;
+    var title = "对方撤回了一条消息 " + (m.clock || "");
+    var frame = [6, b[3] - 20, Math.min(176, b[2] - 12), 18];
+    var label = old;
+    if (!label) {
+      label = cls("UILabel").call("alloc").call("initWithFrame:", frame);
+      label.call("setTag:", badgeTag); label.call("setTextAlignment:", 1); label.call("setUserInteractionEnabled:", false);
+      var c = cls("UIColor");
+      label.call("setTextColor:", c.call("colorWithRed:green:blue:alpha:", 0.76, 0.25, 0.29, 1));
+      label.call("setBackgroundColor:", c.call("colorWithWhite:alpha:", 1, 0.78));
+      label.call("setFont:", cls("UIFont").call("boldSystemFontOfSize:", 11));
+      if (get(label, "layer")) { get(label, "layer").call("setCornerRadius:", 9); label.call("setClipsToBounds:", true); }
+      labels.push(label);
+      canvas.call("addSubview:", label);
+    } else {
+      label.call("setFrame:", frame);
+    }
+    label.call("setText:", title);
+  }
   function paint(cell, row) {
     var wrap = (cell && messageOf(cell)) || (row && row !== cell && messageOf(row));
-    var targetCell = cell || row;
+    var targetCell = cell || row, canvas = (row && fastGet(row, "contentView")) || targetCell;
     if (!wrap && row) {
-      var canvas = fastGet(row, "contentView") || cell;
       var src = canvas && resolveCell(cell, row, canvas);
       if (src) { targetCell = src.cell; wrap = src.wrap; }
     }
     if (!wrap) return false;
     var m = marks.length ? markFor(wrap) : null;
     if (m) {
-      dimAvatar(targetCell, true);
-      once("dimmed", "撤回提示 已将撤回消息头像变淡");
+      if (cfg.revokeNotice) dimAvatar(targetCell, true);
+      if (cfg.revokeInlineRed && canvas) placeBadge(canvas, m);
       return true;
     }
     if (dimmedCells.has(targetCell)) dimAvatar(targetCell, false);
+    if (labels.length && canvas) detachBadge(canvas);
     return false;
   }
-  register("revokeNotice", "BaseMsgContentViewController", "tableView:willDisplayCell:forRowAtIndexPath:", function (self, orig, tv, row, ip) {
+  register("visualMarks", "BaseMsgContentViewController", "tableView:willDisplayCell:forRowAtIndexPath:", function (self, orig, tv, row, ip) {
     var r = orig(); if (marks.length && row) try { paint(fastGet(row, "cellView") || row, row); } catch (_) {} return r;
   });
-  register("revokeNotice", "ChatTableViewCell", "prepareForReuse", function (row, orig) {
-    if (dimmedCount > 0) try { var c = fastGet(row, "cellView"); if (c && dimmedCells.has(c)) dimAvatar(c, false); } catch (_) {} return orig();
+  register("visualMarks", "ChatTableViewCell", "prepareForReuse", function (row, orig) {
+    if (dimmedCount > 0) try { var c = fastGet(row, "cellView"); if (c && dimmedCells.has(c)) dimAvatar(c, false); } catch (_) {}
+    if (labels.length) try { detachBadge(fastGet(row, "contentView")); } catch (_) {}
+    return orig();
   });
 
   function refreshVisible(target) {
@@ -331,11 +445,11 @@
     var hit = false;
     try {
       views("ChatTableViewCell").forEach(function (row) { if (paint(get(row, "cellView"), row) && target) hit = true; });
-      if (!hit) views("BaseMessageCellView").forEach(function (cell) { if (paint(cell, ancestor(cell, "ChatTableViewCell")) && target) hit = true; });
     } catch (_) {}
     return hit;
   }
   function remember(ctx) {
+    if (!enabled("visualMarks")) return false;
     if (!ctx.token && (!ctx.session || (!ctx.id && !ctx.local))) return false;
     for (var i = 0; i < marks.length; i++) {
       var p = marks[i];
@@ -344,8 +458,9 @@
         ctx.mark = p; return refreshVisible(p);
       }
     }
+    var d = new Date(ctx.created), clock = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
     var m = { id: ctx.id, local: ctx.local, owner: ctx.owner, sent: ctx.sent, token: ctx.token,
-      recipient: ctx.peer || (/@chatroom$/.test(ctx.session) ? "" : ctx.owner), session: ctx.session };
+      recipient: ctx.peer || (/@chatroom$/.test(ctx.session) ? "" : ctx.owner), session: ctx.session, clock: clock };
     ctx.mark = m; marks.push(m);
     if (marks.length > 200) marks.shift();
     rebuildMarkIndex();
@@ -358,16 +473,8 @@
   function showBanner() {
     if (!cfg.revokeBanner || typeof after !== "function") return;
     try {
-      var app = get(cls("UIApplication"), "sharedApplication"), win = get(app, "keyWindow");
-      if (!app || Number(get(app, "applicationState")) !== 0) return;
-      if (!win && Array.isArray(get(app, "windows"))) win = get(app, "windows").filter(function (w) { return get(w, "isKeyWindow"); })[0] || get(app, "windows")[0];
-      if (!win && Array.isArray(get(get(app, "connectedScenes"), "allObjects"))) {
-        get(get(app, "connectedScenes"), "allObjects").some(function (sc) {
-          var sw = get(sc, "windows");
-          if (Array.isArray(sw) && sw.length) win = sw.filter(function (w) { return get(w, "isKeyWindow"); })[0] || sw[0];
-          return !!win;
-        });
-      }
+      var app = get(cls("UIApplication"), "sharedApplication"), win = keyWindow();
+      if (!app || Number(get(app, "applicationState")) !== 0 || !win) return;
       var b = get(win, "bounds"), safe = get(win, "safeAreaInsets");
       if (!Array.isArray(b) || b[2] < 180) return;
       var w = Math.min(216, b[2] - 28), top = (Array.isArray(safe) ? safe[0] : 44) + 52;
@@ -382,13 +489,18 @@
       banner = label;
     } catch (_) {}
   }
+  function clearMarksOnly() {
+    labels.forEach(function (v) { try { v.call("removeFromSuperview"); } catch (_) {} });
+    labels = [];
+    if (dimmedCount > 0) refreshVisible(null);
+  }
   function clearNotices() {
     noticeGeneration++; recentTips = []; marks = []; rebuildMarkIndex(); originalKeys = new WeakMap(); messageManager = null;
-    removeBanner(); refreshVisible(null);
+    removeBanner(); clearMarksOnly();
   }
   function later(sec, fn) { if (typeof after !== "function") fn(); else after(sec, fn); }
   function deliver(ctx, retry) {
-    if (ctx.generation !== noticeGeneration || !enabled("revokeNotice") || Date.now() - ctx.created > 10000) return;
+    if (ctx.generation !== noticeGeneration || !enabled("antiRevoke") || Date.now() - ctx.created > 10000) return;
     var err = "";
     try {
       var me = account();
@@ -397,7 +509,7 @@
         var found = false; try { found = remember(ctx); } catch (_) {}
         if (found) removeBanner(); else showBanner();
       }
-      if (!cfg.revokeLocalNotice || !ctx.session) return;
+      if (!enabled("revokeLocalNotice") || !ctx.session) return;
       var writer = localWriter();
       if (!writer && !retry) { later(0.65, function () { deliver(ctx, true); }); return; }
       if (!writer) err = "消息管理器不可用";
@@ -408,7 +520,7 @@
   }
   function blocked(xml, wrap, chat, origin) {
     tick("防撤回已拦截");
-    if (!cfg.revokeNotice || insertingTip) return;
+    if ((!enabled("revokeLocalNotice") && !enabled("visualMarks") && !enabled("revokeBanner")) || insertingTip) return;
     try {
       var header = xml.replace(/<replacemsg\b[^>]*>[\s\S]*?<\/replacemsg\s*>/ig, "");
       var me = account(), to = sessionId(get(wrap, "m_nsToUsr"));
@@ -554,7 +666,7 @@
   });
 
   loadMarks();
-  info("2.8.0-jinsb.18 / 微信 8.0.81");
+  info("2.8.0-jinsb.19 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) { active = !!on; if (active) { loadMarks(); sync(); } else clearNotices(); });
   sync();

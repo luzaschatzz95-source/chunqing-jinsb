@@ -211,7 +211,7 @@ assert.equal(tips.length,4);
 
 // Batch array, dictionary payload, and array diagnostic shape checks.
 const batchRevoke = 'MessageBatchRevokeMgr onRevokeMsg:';
-const dictNotify = setup({revokeLocalNotice:true, diagnostics:true}, {classes:tipClasses});
+const dictNotify = setup({revokeLocalNotice:true, revokeNotice:true, diagnostics:true}, {classes:tipClasses});
 dictNotify.invoke(asyncMsg,null,['privateChat',wrap(1,'hello')],manager);
 assert.equal(dictNotify.invoke(batchRevoke,null,[[wrap(10002,payload('privateChat','9007199254740995'))]]).calls,0);
 assert.equal(tips.length,5);
@@ -228,6 +228,9 @@ dictNotify.invoke('BaseMsgContentViewController tableView:willDisplayCell:forRow
 assert.equal(alpha, 0.38);
 dictNotify.invoke('ChatTableViewCell prepareForReuse', null, [], row);
 assert.equal(alpha, 1);
+dictNotify.change({revokeTipText:'对方撤回了一条消息', revokeTipColor:'红色'});
+dictNotify.invoke(revoke, null, [payload('privateChat', '9007199254740998')]);
+assert.equal(tips.at(-1)[1].fields.Content, '<_wc_custom_link_ color="#FF3B30" href="">对方撤回了一条消息</_wc_custom_link_>');
 assert.equal(tips[3].length,2);
 const beforeFault = tips.length;
 const fault = setup({revokeLocalNotice:true}, {classes:tipClasses});

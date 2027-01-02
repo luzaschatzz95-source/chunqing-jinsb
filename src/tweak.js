@@ -106,8 +106,11 @@
     var m = new RegExp("<" + tag + ">\\s*(?:<!\\[CDATA\\[([^\\]]{1,256})\\]\\]>|([^<>]{1,256}))\\s*</" + tag + ">", "i").exec(xml);
     return m ? (m[1] || m[2]).trim() : "";
   }
+  var cachedMe = "";
   function account() {
-    return sessionId(get(cls("MMContext"), "currentUserName")) || sessionId(get(cls("SettingUtil"), "getCurUsrName"));
+    if (cachedMe) return cachedMe;
+    cachedMe = sessionId(get(cls("MMContext"), "currentUserName")) || sessionId(get(cls("SettingUtil"), "getCurUsrName"));
+    return cachedMe;
   }
   function localWriter() {
     var pick = function (m) {
@@ -154,7 +157,7 @@
   }
 
   // 撤回消息头像变淡 + 持久化（仅存会话与编号，不保存正文）
-  var marks = [], markStoreKey = "com.chunqing.jinsb.revokedMarks", dimAlpha = 0.38;
+  var marks = [], markStoreKey = "com.chunqing.jinsb.revokedMarks", dimAlpha = 0.38, dimmedCells = new WeakSet();
   var originalKeys = new WeakMap(), nextObject = 0, serverFields = ["m_n64MesSvrID", "m_ui64MesSvrID", "m_n64SvrID"];
   function digits(v) {
     if (typeof v === "number" && !Number.isSafeInteger(v)) return "";
@@ -253,27 +256,37 @@
     return null;
   }
   function dimAvatar(cell, faded) {
-    var avatar = cell && first(cell, ["getHeadImageView", "m_headImageView", "headImageView"]);
+    if (!cell) return false;
+    if (!faded && !dimmedCells.has(cell)) return false;
+    var avatar = first(cell, ["getHeadImageView", "m_headImageView", "headImageView"]);
     if (!avatar || !supports(avatar, "setAlpha:")) return false;
     avatar.call("setAlpha:", faded ? dimAlpha : 1);
+    if (faded) dimmedCells.add(cell); else dimmedCells.delete(cell);
     return true;
   }
   function paint(cell, row) {
-    var canvas = get(row, "contentView") || cell, src = canvas && resolveCell(cell, row, canvas);
-    if (!src) return false;
-    var m = marks.length ? markFor(src.wrap) : null;
-    dimAvatar(src.cell, !!m);
-    if (m) once("dimmed", "撤回提示 已将撤回消息头像变淡");
-    return !!m;
+    var wrap = (cell && messageOf(cell)) || (row && row !== cell && messageOf(row));
+    var targetCell = cell || row;
+    if (!wrap && row) {
+      var canvas = get(row, "contentView") || cell;
+      var src = canvas && resolveCell(cell, row, canvas);
+      if (src) { targetCell = src.cell; wrap = src.wrap; }
+    }
+    if (!wrap) return false;
+    var m = marks.length ? markFor(wrap) : null;
+    if (m) {
+      dimAvatar(targetCell, true);
+      once("dimmed", "撤回提示 已将撤回消息头像变淡");
+      return true;
+    }
+    if (dimmedCells.has(targetCell)) dimAvatar(targetCell, false);
+    return false;
   }
   register("revokeNotice", "ChatTableViewCell", "layoutSubviews", function (self, orig) {
     var r = orig(); if (marks.length) try { paint(get(self, "cellView"), self); } catch (_) {} return r;
   });
   register("revokeNotice", "ChatTableViewCell", "prepareForReuse", function (row, orig) {
-    try { dimAvatar(get(row, "cellView"), false); } catch (_) {} return orig();
-  });
-  register("revokeNotice", "BaseMessageCellView", "layoutSubviews", function (cell, orig) {
-    var r = orig(); if (marks.length) try { paint(cell, ancestor(cell, "ChatTableViewCell")); } catch (_) {} return r;
+    try { var c = get(row, "cellView"); if (c && dimmedCells.has(c)) dimAvatar(c, false); } catch (_) {} return orig();
   });
 
   function refreshVisible(target) {
@@ -503,7 +516,7 @@
   });
 
   loadMarks();
-  info("2.8.0-jinsb.16 / 微信 8.0.81");
+  info("2.8.0-jinsb.17 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) { active = !!on; if (active) { loadMarks(); sync(); } else clearNotices(); });
   sync();

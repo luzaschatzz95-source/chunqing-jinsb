@@ -26,6 +26,11 @@
   function supports(obj, sel) {
     try { return !!obj && !!obj.call("respondsToSelector:", sel); } catch (_) { return false; }
   }
+  function fastGet(obj, sel) {
+    if (obj && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, sel) && typeof obj[sel] !== "function") return obj[sel];
+    if (!obj || typeof obj.call !== "function") return undefined;
+    try { return obj.call(sel); } catch (_) { return undefined; }
+  }
   function get(obj, sel) {
     if (obj && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, sel) && typeof obj[sel] !== "function") return obj[sel];
     if (!obj || typeof obj.call !== "function") return undefined;
@@ -157,8 +162,19 @@
   }
 
   // 撤回消息头像变淡 + 持久化（仅存会话与编号，不保存正文）
-  var marks = [], markStoreKey = "com.chunqing.jinsb.revokedMarks", dimAlpha = 0.38, dimmedCells = new WeakSet();
+  var marks = [], markStoreKey = "com.chunqing.jinsb.revokedMarks", dimAlpha = 0.38, dimmedCells = new WeakSet(), dimmedCount = 0;
+  var markIdSet = new Set(), markNumSet = new Set(), markLocalSet = new Set(), markTokenSet = new Set();
+  var svrGetter = "", avatarGetter = "", cellWrapGetter = "";
   var originalKeys = new WeakMap(), nextObject = 0, serverFields = ["m_n64MesSvrID", "m_ui64MesSvrID", "m_n64SvrID"];
+  function rebuildMarkIndex() {
+    markIdSet.clear(); markNumSet.clear(); markLocalSet.clear(); markTokenSet.clear();
+    for (var i = 0; i < marks.length; i++) {
+      var m = marks[i];
+      if (m.id) { markIdSet.add(m.id); markNumSet.add(Number(m.id)); }
+      if (m.local) markLocalSet.add(m.local);
+      if (m.token) markTokenSet.add(m.token);
+    }
+  }
   function digits(v) {
     if (typeof v === "number" && !Number.isSafeInteger(v)) return "";
     var s = typeof v === "string" || typeof v === "number" ? String(v).replace(/^0+/, "") : "";
@@ -193,7 +209,7 @@
       var ud = get(cls("NSUserDefaults"), "standardUserDefaults");
       var raw = ud && supports(ud, "objectForKey:") ? textValue(ud.call("objectForKey:", markStoreKey)) : "";
       var arr = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(arr)) marks = arr.filter(function (m) { return m && m.session && (m.id || m.local); }).slice(-200);
+      if (Array.isArray(arr)) { marks = arr.filter(function (m) { return m && m.session && (m.id || m.local); }).slice(-200); rebuildMarkIndex(); }
     } catch (_) {}
   }
   function saveMarks() {
@@ -208,11 +224,18 @@
   }
   function markFor(wrap) {
     if (!wrap || !marks.length) return null;
-    var data = serverField(wrap), raw = data.raw, token = objectKey(wrap, false);
-    var local = marks.some(function (m) { return !!m.local; }) ? digits(get(wrap, "m_uiMesLocalID")) : "";
-    if (!marks.some(function (m) { return (token && m.token === token) || (local && m.local === local) || (m.id && Number(m.id) === Number(raw)); })) return null;
-    var id = serverId(wrap, data), r = routeOf(wrap), me = account();
-    if (me && (r.from === me || sessionId(get(wrap, "m_nsRealChatUsr")) === me)) return null;
+    var token = markTokenSet.size ? objectKey(wrap, false) : 0;
+    var raw = svrGetter ? fastGet(wrap, svrGetter) : null, name = svrGetter;
+    if (raw == null || raw === 0) {
+      var data = serverField(wrap);
+      raw = data.raw; name = data.name;
+      if (name && !svrGetter) svrGetter = name;
+    }
+    var hitId = raw != null && markNumSet.has(Number(raw));
+    var local = (!hitId && !token && markLocalSet.size) ? digits(fastGet(wrap, "m_uiMesLocalID")) : "";
+    if (!(token && markTokenSet.has(token)) && !(local && markLocalSet.has(local)) && !hitId) return null;
+    var id = serverId(wrap, { name: name, raw: raw }), r = routeOf(wrap), me = account();
+    if (me && (r.from === me || sessionId(fastGet(wrap, "m_nsRealChatUsr")) === me)) return null;
     for (var i = marks.length - 1; i >= 0; i--) {
       var m = marks[i], same = token && token === m.token;
       if ((m.owner && me && m.owner !== me) || (m.session && r.room && r.room !== m.session) ||
@@ -220,16 +243,23 @@
           (m.recipient && r.to && r.to !== m.recipient)) continue;
       if (!same && (!r.room || r.room !== m.session || ((!id || !m.id) &&
           (!local || local !== m.local || !m.owner || (me !== m.owner && r.to !== m.owner) ||
-           (m.sent && digits(get(wrap, "m_uiCreateTime")) && digits(get(wrap, "m_uiCreateTime")) !== m.sent))))) continue;
+           (m.sent && digits(fastGet(wrap, "m_uiCreateTime")) && digits(fastGet(wrap, "m_uiCreateTime")) !== m.sent))))) continue;
       return m;
     }
     return null;
   }
   function messageOf(cell) {
-    var model = get(cell, "viewModel"), direct = get(model, "messageWrap");
-    if (direct) return direct;
+    if (!cell) return null;
+    if (cellWrapGetter) {
+      var cached = cellWrapGetter === "vm" ? fastGet(fastGet(cell, "viewModel"), "messageWrap") : fastGet(cell, cellWrapGetter);
+      if (cached) return cached;
+    }
+    var model = fastGet(cell, "viewModel"), direct = fastGet(model, "messageWrap");
+    if (direct) { cellWrapGetter = "vm"; return direct; }
     var names = ["getMessageWrap", "messageWrap", "msgWrap", "m_messageWrap", "m_msgWrap", "msgData", "m_msgData"];
-    if ((direct = first(cell, names))) return direct;
+    for (var i = 0; i < names.length; i++) {
+      if ((direct = fastGet(cell, names[i]))) { cellWrapGetter = names[i]; return direct; }
+    }
     model = model || first(cell, ["messageViewModel", "m_viewModel", "m_messageViewModel", "cellData", "m_cellData"]);
     if (!model) return null;
     if (supports(model, "m_uiMesLocalID") || serverFields.some(function (k) { return supports(model, k); })) return model;
@@ -258,17 +288,24 @@
   function dimAvatar(cell, faded) {
     if (!cell) return false;
     if (!faded && !dimmedCells.has(cell)) return false;
-    var avatar = first(cell, ["getHeadImageView", "m_headImageView", "headImageView"]);
-    if (!avatar || !supports(avatar, "setAlpha:")) return false;
-    avatar.call("setAlpha:", faded ? dimAlpha : 1);
-    if (faded) dimmedCells.add(cell); else dimmedCells.delete(cell);
+    var avatar = avatarGetter ? fastGet(cell, avatarGetter) : null;
+    if (!avatar) {
+      var names = ["getHeadImageView", "m_headImageView", "headImageView"];
+      for (var i = 0; i < names.length; i++) {
+        if ((avatar = fastGet(cell, names[i]))) { avatarGetter = names[i]; break; }
+      }
+    }
+    if (!avatar) return false;
+    try { avatar.call("setAlpha:", faded ? dimAlpha : 1); } catch (_) { return false; }
+    if (faded) { if (!dimmedCells.has(cell)) { dimmedCells.add(cell); dimmedCount++; } }
+    else if (dimmedCells.delete(cell)) dimmedCount--;
     return true;
   }
   function paint(cell, row) {
     var wrap = (cell && messageOf(cell)) || (row && row !== cell && messageOf(row));
     var targetCell = cell || row;
     if (!wrap && row) {
-      var canvas = get(row, "contentView") || cell;
+      var canvas = fastGet(row, "contentView") || cell;
       var src = canvas && resolveCell(cell, row, canvas);
       if (src) { targetCell = src.cell; wrap = src.wrap; }
     }
@@ -282,11 +319,11 @@
     if (dimmedCells.has(targetCell)) dimAvatar(targetCell, false);
     return false;
   }
-  register("revokeNotice", "ChatTableViewCell", "layoutSubviews", function (self, orig) {
-    var r = orig(); if (marks.length) try { paint(get(self, "cellView"), self); } catch (_) {} return r;
+  register("revokeNotice", "BaseMsgContentViewController", "tableView:willDisplayCell:forRowAtIndexPath:", function (self, orig, tv, row, ip) {
+    var r = orig(); if (marks.length && row) try { paint(fastGet(row, "cellView") || row, row); } catch (_) {} return r;
   });
   register("revokeNotice", "ChatTableViewCell", "prepareForReuse", function (row, orig) {
-    try { var c = get(row, "cellView"); if (c && dimmedCells.has(c)) dimAvatar(c, false); } catch (_) {} return orig();
+    if (dimmedCount > 0) try { var c = fastGet(row, "cellView"); if (c && dimmedCells.has(c)) dimAvatar(c, false); } catch (_) {} return orig();
   });
 
   function refreshVisible(target) {
@@ -311,6 +348,7 @@
       recipient: ctx.peer || (/@chatroom$/.test(ctx.session) ? "" : ctx.owner), session: ctx.session };
     ctx.mark = m; marks.push(m);
     if (marks.length > 200) marks.shift();
+    rebuildMarkIndex();
     saveMarks();
     return refreshVisible(m);
   }
@@ -345,7 +383,7 @@
     } catch (_) {}
   }
   function clearNotices() {
-    noticeGeneration++; recentTips = []; marks = []; originalKeys = new WeakMap(); messageManager = null;
+    noticeGeneration++; recentTips = []; marks = []; rebuildMarkIndex(); originalKeys = new WeakMap(); messageManager = null;
     removeBanner(); refreshVisible(null);
   }
   function later(sec, fn) { if (typeof after !== "function") fn(); else after(sec, fn); }
@@ -403,7 +441,7 @@
           prev.token = token; prev.local = local || prev.local; prev.sent = sent || prev.sent; prev.peer = recipient || prev.peer;
           if (prev.mark) {
             prev.mark.token = token; prev.mark.local = prev.local; prev.mark.sent = prev.sent; prev.mark.recipient = prev.peer || prev.mark.recipient;
-            saveMarks(); later(0.12, function () { refreshVisible(prev.mark); });
+            saveMarks(); rebuildMarkIndex(); later(0.12, function () { refreshVisible(prev.mark); });
           }
         }
         return;
@@ -516,7 +554,7 @@
   });
 
   loadMarks();
-  info("2.8.0-jinsb.17 / 微信 8.0.81");
+  info("2.8.0-jinsb.18 / 微信 8.0.81");
   onPrefs(sync);
   onSwitch(function (on) { active = !!on; if (active) { loadMarks(); sync(); } else clearNotices(); });
   sync();

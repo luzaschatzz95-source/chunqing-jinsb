@@ -1,7 +1,7 @@
 {
   "id": "com.chunqing.jinsb",
   "name": "纯情の助手（jinsb 移植）",
-  "version": "2.8.0-jinsb.17",
+  "version": "2.8.0-jinsb.18",
   "author": "cpdd18（原插件）；jinsb 移植版",
   "description": "微信 8.0.81 · 精简脚本体积，撤回消息头像变淡（持久化）且不卡顿。",
   "section": "微信增强",

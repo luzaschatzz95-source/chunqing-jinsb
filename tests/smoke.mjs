@@ -224,7 +224,7 @@ const avatar = obj({'setAlpha:': v => { alpha = v; }});
 const msgWrap = obj({m_nsFromUsr:'privateChat',m_nsToUsr:'account',m_n64MesSvrID:'9007199254740996'});
 const cell = obj({getHeadImageView:avatar, getMessageWrap:msgWrap});
 const row = obj({cellView:cell, contentView:obj({subviews:[]})});
-dictNotify.invoke('ChatTableViewCell layoutSubviews', null, [], row);
+dictNotify.invoke('BaseMsgContentViewController tableView:willDisplayCell:forRowAtIndexPath:', null, [null, row, null]);
 assert.equal(alpha, 0.38);
 dictNotify.invoke('ChatTableViewCell prepareForReuse', null, [], row);
 assert.equal(alpha, 1);
